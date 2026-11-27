@@ -233,7 +233,7 @@ const ENGINE: &str = "parakeet-ultra";
 /// Where the model is kept: `models/parakeet-ultra` in the data folder, the
 /// folder FluidAudio names after the repository whatever the path asked for.
 fn model_dir() -> io::Result<PathBuf> {
-    crate::stt::models_dir().map(|d| d.join("parakeet-ultra")).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no data folder"))
+    crate::stt::parakeet_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no data folder"))
 }
 
 /// Where FluidAudio keeps the diarization model: `models/nemotron-3-diarization`.

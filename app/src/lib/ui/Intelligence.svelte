@@ -165,7 +165,8 @@
     const note = model(id)?.note;
     return note?.split(/[,—·]/)[0].trim() || id.replace(/^[^:]+:/, "");
   }
-  const whisperName = (id: string) => (serviceOf(id) === LOCAL ? `Whisper ${id}` : id.replace(/^[^:]+:/, ""));
+  /** A speech-to-text model's name: Whisper's sizes, Parakeet, a service's model. */
+  const whisperName = (id: string) => (id === "parakeet" ? "Parakeet" : serviceOf(id) === LOCAL ? `Whisper ${id}` : id.replace(/^[^:]+:/, ""));
   const hearing = $derived(uniq([...whispers.map((m) => serviceOf(m.id)), voice?.live_voices.length ? "google" : null]));
   const speaking = $derived(uniq([...voiceModels.map((m) => serviceOf(m.id)), voice?.providers.some((p) => p.id === "elevenlabs") ? "elevenlabs" : null]));
   const spoken = $derived(vs ? serviceOf(vs.voices[i18n.lang] ?? Object.values(vs.voices).find(Boolean)) : null);

@@ -1018,10 +1018,14 @@ fn ask_local(text: &str, language: Option<&str>, port: Option<String>, args: &Ll
     }
 }
 
-/// `--stt small` (a model from `yoru models`) or `--stt path/to/ggml-model.bin`.
+/// `--stt small` (a model from `yoru models`), `--stt parakeet` (on a Mac,
+/// downloaded for the meetings) or `--stt path/to/ggml-model.bin`.
 fn stt_config(model: &str, language: SttLanguage) -> Result<SttConfig, String> {
     if cloud::is_cloud_id(model) {
         return Ok(SttConfig { engine: SttEngine::Cloud(cloud::Client::new(model, Kind::Whisper)?), language });
+    }
+    if model == stt::PARAKEET {
+        return Ok(SttConfig { engine: stt::parakeet()?, language });
     }
     let server = stt::find_server().ok_or("whisper-server not found: install whisper.cpp (brew install whisper-cpp)")?;
     let file = std::path::Path::new(model);

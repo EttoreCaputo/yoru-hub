@@ -667,6 +667,9 @@ fn stt_config(settings: &VoiceSettings) -> Result<SttConfig, String> {
     if cloud::is_cloud_id(&settings.model) {
         return Ok(SttConfig { engine: SttEngine::Cloud(cloud::Client::new(&settings.model, Kind::Whisper)?), language: settings.language });
     }
+    if settings.model == stt::PARAKEET {
+        return Ok(SttConfig { engine: stt::parakeet()?, language: settings.language });
+    }
     let server = stt::find_server().ok_or("whisper-server not found: reinstall the app, or install whisper.cpp (brew install whisper-cpp on macOS)")?;
     let model = Model::by_id(&settings.model).ok_or_else(|| format!("unknown model {}", settings.model))?;
     if !model.is_installed() {
@@ -745,6 +748,7 @@ fn voice_info_of(state: &AppState) -> VoiceInfo {
         models: models::MODELS
             .iter()
             .map(|m| ModelInfo { id: m.id.into(), kind: m.kind, language: m.language, engine: m.engine(), bytes: m.bytes(), note: m.note, license: m.license, installed: m.is_installed(), provider: None })
+            .chain(parakeet_model())
             .chain(cloud_models())
             .collect(),
         stt,
@@ -767,6 +771,22 @@ fn voice_info_of(state: &AppState) -> VoiceInfo {
         live_voices: cloud::live::VOICES.to_vec(),
         live_models: cloud::live::CHOICES.to_vec(),
     }
+}
+
+/// Parakeet among the local speech-to-text models, on a Mac: the meetings'
+/// model, downloaded once for both.
+fn parakeet_model() -> Option<ModelInfo> {
+    cfg!(target_os = "macos").then(|| ModelInfo {
+        id: stt::PARAKEET.into(),
+        kind: Kind::Whisper,
+        language: None,
+        engine: None,
+        bytes: stt::PARAKEET_BYTES,
+        note: "NVIDIA's Parakeet on the Neural Engine: accurate in Italian, about 0.1 s a command, leaves the GPU to the language model",
+        license: "CC-BY-4.0",
+        installed: stt::parakeet_installed(),
+        provider: None,
+    })
 }
 
 /// The cloud models, after the local ones of each kind.
@@ -913,7 +933,7 @@ fn set_voice(state: State<AppState>, settings: VoiceSettings) -> VoiceInfo {
 async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let model = Model::by_id(&id).ok_or_else(|| format!("unknown model {id}"))?;
+        let model = if id == stt::PARAKEET { None } else { Some(Model::by_id(&id).ok_or_else(|| format!("unknown model {id}"))?) };
         {
             let mut download = state.download.lock().unwrap();
             if download.is_some() {
@@ -922,9 +942,14 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             *download = Some((id.clone(), 0.0));
         }
         state.cancel_download.store(false, Ordering::SeqCst);
-        let result = model.download(&state.cancel_download, |p| *state.download.lock().unwrap() = Some((id.clone(), p.unwrap_or(0.0))));
+        let progress = |percent: f32| *state.download.lock().unwrap() = Some((id.clone(), percent));
+        let result = match model {
+            Some(model) => model.download(&state.cancel_download, |p| progress(p.unwrap_or(0.0))).map(|_| ()).map_err(|e| e.to_string()),
+            // FluidAudio fetches it, as for the meetings (no cancel).
+            None => yoru_core::meetings::download_model(|f| progress((f * 100.0).floor() as f32)).map_err(|e| e.to_string()),
+        };
         *state.download.lock().unwrap() = None;
-        result.map_err(|e| e.to_string())?;
+        result?;
         // The model voice was waiting for.
         apply_voice(&state);
         Ok(())

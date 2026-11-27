@@ -199,3 +199,39 @@ func segments(_ words: [Word], pause: TimeInterval = 1.2, enough: TimeInterval =
     if let current { out.append(current) }
     return out
 }
+
+/// `yoru-audio listen --model <folder>`: Parakeet kept loaded for Yoru's
+/// voice, one utterance at a time, so a command isn't held up by loading
+/// the model (a few seconds) each time. `ready` once loaded; then one JSON
+/// line on stdin per utterance, `{"pcm": <base64 16 kHz mono 16-bit>,
+/// "language": "it"}` (the language may be left out), answered with
+/// `{"event": "text", "text": …, "confidence": 0…1}` or a non-fatal
+/// `error`. Ends when stdin closes.
+func listen(folder: URL) async throws {
+    guard AsrModels.modelsExist(at: folder, version: version) else { throw AudioError(description: "the transcription model isn't downloaded") }
+    let models = try await AsrModels.load(from: folder, version: version)
+    let manager = AsrManager(config: ASRConfig(tdtConfig: TdtConfig(blankId: version.blankId), encoderHiddenSize: version.encoderHiddenSize))
+    try await manager.loadModels(models)
+    emit(["event": "ready"])
+    // Parakeet refuses less than this much sound: a short word is padded with silence.
+    let shortest = ASRConstants.minimumRequiredSamples(forSampleRate: 16000) + 1600
+    while let line = readLine() {
+        guard let data = line.data(using: .utf8),
+              let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let pcm = (request["pcm"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
+            emit(["event": "error", "message": "listen: not an utterance"])
+            continue
+        }
+        var audio = pcm.withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { Float(Int16(littleEndian: $0)) / 32768 } }
+        clean(&audio)
+        if audio.count < shortest { audio += [Float](repeating: 0, count: shortest - audio.count) }
+        let language = (request["language"] as? String).flatMap(Language.init(rawValue:))
+        var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        do {
+            let result = try await manager.transcribe(audio, decoderState: &state, language: language)
+            emit(["event": "text", "text": result.text, "confidence": Double(result.confidence)])
+        } catch {
+            emit(["event": "error", "message": "\(error.localizedDescription)"])
+        }
+    }
+}
