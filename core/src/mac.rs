@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 /// The log's name for these lines.
-const TARGET: &str = "mac";
+const TARGET: &str = "mac-tools";
 /// MediaRemote answers in well under a second.
 const NOW_PLAYING_TIMEOUT: Duration = Duration::from_secs(8);
 /// The first look at the app may wait on the Automation prompt.
