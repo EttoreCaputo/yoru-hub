@@ -34,7 +34,7 @@ core/            library: the assistant (inbox, memory, tasks, watchers), connec
                  (STT, TTS), MCP server, timers, flasher
 cli/             `yoru` command line
 app/             desktop app: Svelte UI in src/, Tauri shell in src-tauri/
-audio/           yoru-audio, the Swift helper that records meetings, is the notch's ears and voice, reads the Mac and shows where to click; yoru-nowplaying
+audio/           yoru-audio, the Swift helper that records meetings, is the notch's ears and voice, reads the Mac and what its windows show, for the guide; yoru-nowplaying
                  (built by the app's build.rs)
 firmware/        the board's firmware image, embedded in the app (fetched, not committed)
 tools/           firmware fetch, the signed Mac build and voice sidecar builds

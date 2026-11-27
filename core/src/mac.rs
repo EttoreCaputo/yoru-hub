@@ -10,13 +10,14 @@
 //! answers. The rest is `yoru-audio context` and `yoru-audio screen`.
 //!
 //! To guide the user ("where do I click?"), [`elements`] lists what the
-//! window shows and where (`yoru-audio elements`), and [`point`] draws a box
-//! round one of them (`yoru-audio highlight`): Yoru points, the user acts.
+//! window shows and where (`yoru-audio elements`), and [`point`] has the app
+//! draw a box round one of them, and notices the user's click in it, so a
+//! guide can go on to the next step: Yoru points, the user acts.
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,9 @@ const CONTEXT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The first text read by a new build of the helper prepares Vision's model:
 /// up to a minute and a half on macOS 27.2 ([`warm`] does it ahead).
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(100);
+/// A look to guide the user: about a second and a half. The helper bounds
+/// its own Accessibility walk; past this the user would rather hear why.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// Loads the library and calls it: the library's path is the argument.
 const PERL: &str = r#"use DynaLoader; my $h = DynaLoader::dl_load_file($ARGV[0], 0) or die DynaLoader::dl_error() . "\n"; my $s = DynaLoader::dl_find_symbol($h, "yoru_now_playing") or die "no yoru_now_playing\n"; DynaLoader::dl_install_xsub("main::now_playing", $s); main::now_playing();"#;
@@ -92,7 +96,12 @@ pub fn elements(whole: bool) -> Result<Value, String> {
     permissions::ask_accessibility();
     permissions::ask_screen();
     let args: &[&str] = if whole { &["elements", "--whole"] } else { &["elements"] };
-    let v = helper_json(args, SCREEN_TIMEOUT)?;
+    let started = Instant::now();
+    let v = helper_json(args, LOOK_TIMEOUT).inspect_err(|e| crate::hostlog::line(TARGET, &format!("look failed after {} ms: {e}", started.elapsed().as_millis())))?;
+    crate::hostlog::line(
+        TARGET,
+        &format!("look at {}: {} things in {} ms ({})", v["app"].as_str().unwrap_or("?"), v["elements"].as_array().map_or(0, Vec::len), started.elapsed().as_millis(), v["times"].as_str().unwrap_or("")),
+    );
     let seen = v["elements"].as_array().map(|list| list.iter().filter_map(|e| Some((e["id"].as_u64()?, frame_of(&e["frame"])?, e["label"].as_str().unwrap_or_default().to_string()))).collect()).unwrap_or_default();
     *SEEN.lock().unwrap() = seen;
     Ok(v)
@@ -100,8 +109,6 @@ pub fn elements(whole: bool) -> Result<Value, String> {
 
 /// The things [`elements`] saw last: id, frame, label.
 static SEEN: Mutex<Vec<(u64, [f64; 4], String)>> = Mutex::new(Vec::new());
-/// The box on screen now.
-static SHOWN: Mutex<Option<Child>> = Mutex::new(None);
 
 fn frame_of(v: &Value) -> Option<[f64; 4]> {
     let n: Vec<f64> = v.as_array()?.iter().filter_map(Value::as_f64).collect();
@@ -113,27 +120,161 @@ pub fn seen(id: u64) -> Option<([f64; 4], String)> {
     SEEN.lock().unwrap().iter().find(|(i, ..)| *i == id).map(|(_, f, l)| (*f, l.clone()))
 }
 
-/// A box round `frame` (screen points, from the top left) with `label`
-/// beside it, over every app, for `seconds` or until the user clicks in it.
-/// The one before goes.
-pub fn point(frame: [f64; 4], label: &str, seconds: u32) -> Result<(), String> {
-    clear_point();
-    let mut cmd = Command::new(crate::meetings::helper().map_err(|e| e.to_string())?);
-    let frame = frame.iter().map(|n| format!("{n:.0}")).collect::<Vec<_>>().join(",");
-    cmd.args(["highlight", "--frame", &frame, "--label", label, "--seconds", &seconds.to_string()]);
-    let child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-    *SHOWN.lock().unwrap() = Some(child);
-    Ok(())
+// The box. The app draws it in a window of its own process ([`set_box_drawer`]):
+// a helper that opens an AppKit window from inside Yoru.app is taken by macOS
+// for a second Yoru, which bounces in the Dock and takes the focus. Without
+// the app (the CLI) the helper still draws it. Here the box's life is kept:
+// when it goes, and whether the user clicked in it, for a guide that waits.
+
+/// A box to draw: `frame` in screen points from the top left of the main
+/// screen, `label` beside it. `None` takes it away.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Shown {
+    pub frame: [f64; 4],
+    pub label: String,
 }
 
-/// Take the box away, if one is shown.
-pub fn clear_point() {
-    if let Some(mut child) = SHOWN.lock().unwrap().take() {
+pub type BoxDrawer = Box<dyn Fn(Option<Shown>) + Send + Sync>;
+static DRAWER: OnceLock<BoxDrawer> = OnceLock::new();
+
+/// The app draws the box from now on.
+pub fn set_box_drawer(drawer: BoxDrawer) {
+    let _ = DRAWER.set(drawer);
+}
+
+/// How a box went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// The user clicked in it: they did the step.
+    Clicked,
+    /// Its time ran out.
+    Time,
+    /// Yoru took it away, or a new request came.
+    Stopped,
+}
+
+#[derive(Default)]
+struct BoxState {
+    /// Each box gets the next number; a box's watcher ends when it changes.
+    generation: u64,
+    /// How the box `generation` went, once it did.
+    gone: Option<Gone>,
+    /// The helper drawing it, without the app.
+    helper: Option<Child>,
+}
+
+static BOX: Mutex<BoxState> = Mutex::new(BoxState { generation: 0, gone: None, helper: None });
+static BOX_GONE: Condvar = Condvar::new();
+/// How often the mouse is looked at while a box is shown.
+const CLICK_EVERY: Duration = Duration::from_millis(25);
+/// Room round the box that still counts as a click in it.
+const CLICK_SLACK: f64 = 10.0;
+
+/// A box round `frame` (screen points, from the top left) with `label`
+/// beside it, over every app, for `seconds` or until the user clicks in it.
+/// The one before goes. Returns the box's number, for [`wait_point`].
+pub fn point(frame: [f64; 4], label: &str, seconds: u32) -> Result<u64, String> {
+    clear_point();
+    let generation = {
+        let mut state = BOX.lock().unwrap();
+        state.generation += 1;
+        state.gone = None;
+        state.generation
+    };
+    match DRAWER.get() {
+        Some(draw) => draw(Some(Shown { frame, label: label.to_string() })),
+        None => {
+            let mut cmd = Command::new(crate::meetings::helper().map_err(|e| e.to_string())?);
+            let text = frame.iter().map(|n| format!("{n:.0}")).collect::<Vec<_>>().join(",");
+            // The helper's own time and click are not used: the watcher below decides.
+            cmd.args(["highlight", "--frame", &text, "--label", label, "--seconds", &(seconds + 5).to_string()]);
+            let child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+            BOX.lock().unwrap().helper = Some(child);
+        }
+    }
+    let until = Instant::now() + Duration::from_secs(seconds.into());
+    let _ = thread::Builder::new().name("yoru-guide-box".into()).spawn(move || watch_box(generation, frame, until));
+    Ok(generation)
+}
+
+/// Follow the box `generation` until the user clicks in it or its time runs out.
+fn watch_box(generation: u64, frame: [f64; 4], until: Instant) {
+    let inside = |(x, y): (f64, f64)| {
+        x >= frame[0] - CLICK_SLACK && x <= frame[0] + frame[2] + CLICK_SLACK && y >= frame[1] - CLICK_SLACK && y <= frame[1] + frame[3] + CLICK_SLACK
+    };
+    // A button already down when the box came is not a click in it.
+    let mut was_down = mouse::down();
+    loop {
+        thread::sleep(CLICK_EVERY);
+        if BOX.lock().unwrap().generation != generation {
+            return;
+        }
+        let down = mouse::down();
+        if down && !was_down && mouse::location().is_some_and(inside) {
+            return end_box(generation, Gone::Clicked);
+        }
+        was_down = down;
+        if Instant::now() >= until {
+            return end_box(generation, Gone::Time);
+        }
+    }
+}
+
+/// The box `generation` went: take it off the screen and wake who waits on it.
+fn end_box(generation: u64, gone: Gone) {
+    let mut state = BOX.lock().unwrap();
+    if state.generation != generation || state.gone.is_some() {
+        return;
+    }
+    state.gone = Some(gone);
+    let helper = state.helper.take();
+    drop(state);
+    take_off(helper);
+    BOX_GONE.notify_all();
+}
+
+fn take_off(helper: Option<Child>) {
+    if let Some(draw) = DRAWER.get() {
+        draw(None);
+    }
+    if let Some(mut child) = helper {
         // SIGTERM fades it; a box already gone is only reaped.
         if child.try_wait().ok().flatten().is_none() {
             let _ = Command::new("/bin/kill").arg(child.id().to_string()).status();
         }
         let _ = child.wait();
+    }
+}
+
+/// Take the box away, if one is shown; who waits on it hears [`Gone::Stopped`].
+pub fn clear_point() {
+    let generation = BOX.lock().unwrap().generation;
+    end_box(generation, Gone::Stopped);
+}
+
+/// Wait until the box `generation` goes, and say how.
+pub fn wait_point(generation: u64) -> Gone {
+    let mut state = BOX.lock().unwrap();
+    loop {
+        if state.generation != generation {
+            return Gone::Stopped;
+        }
+        if let Some(gone) = state.gone {
+            return gone;
+        }
+        state = BOX_GONE.wait(state).unwrap();
+    }
+}
+
+/// The mouse, from the window server: no permission needed, any thread.
+mod mouse {
+    pub fn down() -> bool {
+        crate::pointer::button_down()
+    }
+
+    /// The pointer, in screen points from the top left of the main screen.
+    pub fn location() -> Option<(f64, f64)> {
+        crate::pointer::pointer().map(|p| (p.x, p.y))
     }
 }
 
@@ -356,6 +497,26 @@ mod tests {
         assert!(text.contains("1 button \"Save\" at 10,20 size 60x24"));
         assert!(text.contains("2 text field \"\" (disabled)"));
         assert_eq!(frame_of(&json!([1, 2, 0, 4])), None);
+    }
+
+    #[test]
+    fn a_box_waits_for_its_end() {
+        let drawn = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = drawn.clone();
+        set_box_drawer(Box::new(move |shown| seen.lock().unwrap().push(shown.is_some())));
+        // Taken away while waited on: the guide hears it stopped.
+        let first = point([10.0, 10.0, 40.0, 20.0], "Here", 30).unwrap();
+        thread::spawn(clear_point);
+        assert_eq!(wait_point(first), Gone::Stopped);
+        // Its time runs out.
+        let second = point([10.0, 10.0, 40.0, 20.0], "Here", 0).unwrap();
+        assert_eq!(wait_point(second), Gone::Time);
+        // A new box ends the one before.
+        let third = point([10.0, 10.0, 40.0, 20.0], "", 30).unwrap();
+        point([0.0, 0.0, 5.0, 5.0], "", 30).unwrap();
+        assert_eq!(wait_point(third), Gone::Stopped);
+        clear_point();
+        assert!(drawn.lock().unwrap().contains(&true) && drawn.lock().unwrap().last() == Some(&false));
     }
 
     #[test]

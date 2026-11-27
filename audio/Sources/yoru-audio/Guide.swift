@@ -60,6 +60,11 @@ private let inputs: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField",
 /// Enough for a busy window; more only costs the model tokens.
 private let maxElements = 260
 private let maxVisited = 6000
+/// A busy or hung app answers Accessibility slowly; the walk stops here and
+/// keeps what it found, rather than leaving the user waiting.
+private let walkBudget: TimeInterval = 4
+/// Each Accessibility call to the app waits this long at most (6 s by default).
+private let axCallTimeout: Float = 0.5
 
 private func axString(_ element: AXUIElement, _ attribute: String) -> String? {
     var value: AnyObject?
@@ -99,6 +104,7 @@ private func label(_ element: AXUIElement, role: String) -> String {
 /// The window's controls, in the order Accessibility gives them, within `bounds`.
 private func accessibilityElements(_ app: NSRunningApplication, bounds: CGRect) -> [Element] {
     let root = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(root, axCallTimeout)
     // Chrome and Electron apps build their web content's tree only for a
     // screen reader; this says one is there.
     AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -114,7 +120,8 @@ private func accessibilityElements(_ app: NSRunningApplication, bounds: CGRect) 
     var found: [Element] = []
     var queue = starts
     var visited = 0
-    while !queue.isEmpty, visited < maxVisited, found.count < maxElements * 2 {
+    let deadline = Date().addingTimeInterval(walkBudget)
+    while !queue.isEmpty, visited < maxVisited, found.count < maxElements * 2, Date() < deadline {
         let element = queue.removeFirst()
         visited += 1
         let role = axString(element, kAXRoleAttribute) ?? ""
@@ -128,8 +135,11 @@ private func accessibilityElements(_ app: NSRunningApplication, bounds: CGRect) 
                 found.append(Element(role: kind, label: text, frame: frame, enabled: !off))
             }
         }
-        // A menu bar's menus are closed: their items aren't on screen.
-        if role != "AXMenuBarItem" { queue.append(contentsOf: axChildren(element)) }
+        // A menu bar's menus are closed but the one the user opened: its
+        // items are the next step's.
+        var open: AnyObject?
+        let opened = role == "AXMenuBarItem" && AXUIElementCopyAttributeValue(element, kAXSelectedAttribute as CFString, &open) == .success && (open as? Bool) == true
+        if role != "AXMenuBarItem" || opened { queue.append(contentsOf: axChildren(element)) }
     }
     return found
 }
@@ -171,6 +181,13 @@ func screenElements(whole: Bool) async throws {
     let app = workingApp()
     let mainBounds = CGDisplayBounds(CGMainDisplayID())
     var out: [String: Any] = ["app": app?.localizedName ?? "", "screen": [mainBounds.width, mainBounds.height]]
+    // Each part's time, for Yoru Hub's log: a slow look says which part.
+    var times: [String] = []
+    var mark = Date()
+    func lap(_ what: String) {
+        times.append("\(what) \(Int(Date().timeIntervalSince(mark) * 1000)) ms")
+        mark = Date()
+    }
     var area = mainBounds
     var image: CGImage?
     if canCapture {
@@ -193,6 +210,7 @@ func screenElements(whole: Bool) async throws {
             config.height = Int(filter.contentRect.height * scale)
             image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         }
+        lap("capture")
     } else {
         out["screen_recording"] = "not_allowed"
     }
@@ -200,11 +218,15 @@ func screenElements(whole: Bool) async throws {
     if trusted, let app {
         let bounds = whole || out["window"] == nil ? mainBounds : area
         controls = accessibilityElements(app, bounds: whole ? mainBounds : bounds.insetBy(dx: 0, dy: -40))
+        lap("accessibility")
     } else if !trusted {
         out["accessibility"] = "not_allowed"
     }
     var texts: [Element] = []
-    if let image { texts = try textElements(image, area: area).filter { !covered($0, by: controls) } }
+    if let image {
+        texts = try textElements(image, area: area).filter { !covered($0, by: controls) }
+        lap("text")
+    }
     // Controls first: they are what gets clicked; then the text around them.
     var all = Array(controls.prefix(maxElements))
     all += texts.prefix(max(0, maxElements - all.count))
@@ -218,6 +240,7 @@ func screenElements(whole: Bool) async throws {
         return item
     }
     if controls.count + texts.count > all.count { out["cut"] = true }
+    out["times"] = times.joined(separator: ", ")
     emit(out)
 }
 

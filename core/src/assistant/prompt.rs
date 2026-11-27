@@ -6,9 +6,10 @@
 //! context line, so the prompt stays the same and is cached.
 
 /// Guiding the user on the Mac's screen (mac_tools).
-const GUIDE: &str = "\n- When the user asks for help with something on their Mac (how to do it, where to click, an error on screen), guide them a step \
-at a time: look at the window (mac_look), draw a box round the one place to click or type (mac_point, with a short label in their language), \
-and say in a sentence what to do there; when they say it's done, look again for the next step. You only show: the user clicks and types.";
+const GUIDE: &str = "\n- When the user asks for help with something on their Mac (how to do it, where to click, an error on screen), guide them through \
+it a step at a time, as many steps as it takes: look at the window (mac_look), say the step in one short sentence, and draw a box round the one \
+place to click or type (mac_point, with a short label in their language). mac_point waits for their click and shows you the window again: go on \
+with the next step the same way until it is done, then say so briefly. You only show: the user clicks and types.";
 
 /// How a brain reaches what isn't loaded and the web: the one part of the
 /// prompt that depends on the API.

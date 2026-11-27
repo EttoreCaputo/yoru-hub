@@ -32,6 +32,11 @@ pub fn pointer() -> Option<Pointer> {
     platform::pointer()
 }
 
+/// The left or right mouse button is down (macOS; false elsewhere).
+pub fn button_down() -> bool {
+    platform::button_down()
+}
+
 /// The pointer on the board's scale (see [`Pointer::gaze`]).
 pub fn gaze() -> Option<(f32, f32)> {
     pointer().map(|p| p.gaze())
@@ -69,6 +74,13 @@ mod platform {
         fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
         fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
         fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+    }
+
+    pub(super) fn button_down() -> bool {
+        // kCGEventSourceStateCombinedSessionState; buttons 0 (left) and 1 (right).
+        // SAFETY: a plain query of the window server's state.
+        unsafe { CGEventSourceButtonState(0, 0) || CGEventSourceButtonState(0, 1) }
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -106,6 +118,10 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
+    pub(super) fn button_down() -> bool {
+        false
+    }
+
     use super::Pointer;
 
     #[repr(C)]
@@ -145,6 +161,10 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    pub(super) fn button_down() -> bool {
+        false
+    }
+
     use super::Pointer;
     use std::sync::{Mutex, OnceLock};
     use x11_dl::xlib::{Display, Xlib};
@@ -191,6 +211,10 @@ mod platform {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
+    pub(super) fn button_down() -> bool {
+        false
+    }
+
     pub(super) fn pointer() -> Option<super::Pointer> {
         None
     }

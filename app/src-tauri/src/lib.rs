@@ -40,6 +40,7 @@ mod notch;
 
 mod permissions;
 mod pocket;
+mod guide_box;
 mod rec_pill;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -2107,6 +2108,8 @@ pub fn run() {
             check_hardware();
             // The first screen read of a new build waits a minute for Vision's model.
             yoru_core::mac::warm();
+            // mac_point's box, drawn in a window of this process.
+            guide_box::install(app.handle());
             if let Some(me) = instances::SelfBinary::capture(app.handle()) {
                 app.manage(me);
             }
@@ -2214,6 +2217,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            guide_box::guide_box,
             notch::notch_content,
             notch::notch_geometry,
             notch::notch_talk,

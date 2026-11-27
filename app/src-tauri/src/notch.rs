@@ -185,6 +185,12 @@ pub fn place_under_bar(window: &WebviewWindow, width: f64, height: f64) {
     mac::place_under_bar(window, width, height);
 }
 
+/// The screens' frames in points, from the top left of the main screen
+/// (CoreGraphics'), the main screen first.
+pub fn screen_frames() -> Vec<(f64, f64, f64, f64)> {
+    mac::screens_signature().into_iter().map(|(x, y, w, h)| (x as f64, y as f64, w as f64, h as f64)).collect()
+}
+
 /// Let clicks through but on what the page draws, and tell it when the
 /// pointer comes and goes. Ends with the window.
 fn follow_pointer(app: AppHandle) {

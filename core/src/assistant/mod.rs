@@ -836,6 +836,8 @@ impl Assistant {
     }
 
     fn respond_with(&self, text: &str, language: Option<&str>, channel: Channel, follow_up: bool, host: &dyn Host, on: Option<OnDelta>) -> Result<Reply, String> {
+        // A guide waiting for a click (mac_point) ends: the user moved on.
+        crate::mac::clear_point();
         let _turn = self.turn.lock().unwrap();
         let language = self.reply_language(language);
         let language = language.as_deref();

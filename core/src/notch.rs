@@ -117,6 +117,10 @@ pub fn talk(pressed: bool) {
     if board().is_none() {
         crate::hostlog::line(TARGET, "talk: the notch's session isn't running");
     }
+    if pressed {
+        // A guide waiting for a click ends: the user is asking something else.
+        crate::mac::clear_point();
+    }
     if let Some(board) = board() {
         if pressed { board.begin("button", None) } else { board.end_button() }
     }

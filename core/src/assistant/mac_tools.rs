@@ -4,9 +4,10 @@
 //! screen?"). Found like a service's tools (service "Mac"), and given to
 //! Gemini Live as they are: they are few, and asked for by voice.
 //!
-//! `mac_look` and `mac_point` guide the user through a problem on screen,
-//! a step at a time: look, draw a box round the place to click or type,
-//! say what to do; look again when they did it.
+//! `mac_look` and `mac_point` guide the user through a task on screen, a
+//! step at a time, as many steps as it takes: look, say what to do and draw
+//! a box round the place; `mac_point` waits for the user's click in it and
+//! looks again, so the model goes on to the next step in the same turn.
 
 use serde_json::{Value, json};
 
@@ -51,12 +52,13 @@ pub fn tools() -> Vec<ExternalTool> {
         ),
         tool(
             "mac_point",
-            "Draw a big pulsing box round a place on the user's screen, with a short label beside it, to show where to click or type: one step at a time. Give the `id` from mac_look's last list (or a `frame` in its screen points) and the `label` in the user's language (\"Click here\", \"Type your email here\"). Then tell them in a sentence what to do; when they did it, mac_look again for the next step. The box goes when they click in it. `clear` takes it away. It only shows: the user clicks.",
+            "Draw a big pulsing box round a place on the user's screen, with a short label beside it, to show where to click or type: one step at a time. Give the `id` from mac_look's last list (or a `frame` in its screen points) and the `label` in the user's language (\"Click here\", \"Type your email here\"). Say the step in one short sentence before calling it. It waits until the user clicks in the box (or its time runs out) and then returns what the window shows now, with new ids: point at the next step the same way, until the task is done. `wait: false` returns at once instead. `clear` takes the box away. It only shows: the user clicks and types.",
             json!({"type": "object", "properties": {
                 "id": {"type": "integer", "description": "The thing to point at, from mac_look's last list"},
                 "frame": {"type": "array", "items": {"type": "number"}, "description": "Instead of id: x, y, width, height in mac_look's screen points"},
                 "label": {"type": "string", "description": "A few words beside the box, in the user's language"},
                 "seconds": {"type": "integer", "description": "How long it stays at most (default 60)"},
+                "wait": {"type": "boolean", "description": "Wait for the user's click and look again (default true)"},
                 "clear": {"type": "boolean", "description": "Take the box away instead"}
             }}),
         ),
@@ -96,10 +98,30 @@ fn point(input: &Value) -> Result<String, String> {
         }
         _ => return Err("give the id from mac_look, or a frame".into()),
     };
-    mac::point(frame, label, seconds)?;
+    let generation = mac::point(frame, label, seconds)?;
     let round = if what.is_empty() { String::new() } else { format!(" round \"{what}\"") };
-    Ok(format!("shown: a box{round} on the screen, for {seconds} s or until the user clicks in it. Now tell them what to do there."))
+    if input["wait"] == false {
+        return Ok(format!("shown: a box{round} on the screen, for {seconds} s or until the user clicks in it. Now tell them what to do there."));
+    }
+    Ok(match mac::wait_point(generation) {
+        mac::Gone::Clicked => {
+            // Let the click open its menu or page before looking.
+            std::thread::sleep(SETTLE);
+            match mac::elements(false) {
+                Ok(v) => format!(
+                    "The user clicked in the box{round}: that step is done. What they see now:\n{}\nIf the task needs another step, say it in one short sentence and mac_point the next place. If it is done, say so in a few words.",
+                    mac::describe_elements(&v)
+                ),
+                Err(e) => format!("The user clicked in the box{round}: that step is done. Looking again failed ({e}); call mac_look for the next step."),
+            }
+        }
+        mac::Gone::Time => format!("The user didn't click in the box{round} in {seconds} s and it is gone. Ask in a short sentence whether they found it; don't point again unless they want."),
+        mac::Gone::Stopped => "The box was taken away: the user asked something else. Stop guiding.".into(),
+    })
 }
+
+/// After a click, the time an app takes to open what was clicked.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(700);
 
 fn screen_text(v: &Value) -> String {
     let what = match v["window"].as_str().filter(|w| !w.is_empty()) {
