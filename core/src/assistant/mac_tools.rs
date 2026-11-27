@@ -42,23 +42,22 @@ pub fn tools() -> Vec<ExternalTool> {
         ),
         tool(
             "mac_screen",
-            "The text on the user's screen now, read on the Mac itself: the front window's, or the whole screen's with `whole`. For \"read this\", \"what does this error say?\", \"summarize what's on my screen\". It reads text only, not pictures; nothing is kept.",
+            "The text on the user's screen now, read on the Mac itself: the front window's, or the whole screen's with `whole`. For \"read this\", \"what does this error say?\", \"summarize what's on my screen\". It reads text only, not pictures.",
             json!({"type": "object", "properties": {"whole": {"type": "boolean", "description": "The whole screen rather than the front window (default false)"}}}),
         ),
         tool(
             "mac_look",
-            "Look at the window the user works in to guide them on screen: its buttons, menus, fields and text, each with an id and where it is. Use it when the user asks how to do something on the Mac, where to click, or for help with a problem or error they see; then point at the place with mac_point. `whole` for the whole screen.",
+            "Look at the window the user works in to guide them on screen: its buttons, menus, fields and text, each with an id and where it is. Use it when the user asks how to do something on the Mac, where to click, or for help with a problem or error they see; then point at the place with mac_point. Look once per step: looking again shows the same window. If what they want isn't in the list (an icon with no name, something covering it), say so and tell them what you do see. `whole` for the whole screen.",
             json!({"type": "object", "properties": {"whole": {"type": "boolean", "description": "The whole screen rather than the window (default false)"}}}),
         ),
         tool(
             "mac_point",
-            "Draw a big pulsing box round a place on the user's screen, with a short label beside it, to show where to click or type: one step at a time. Give the `id` from mac_look's last list (or a `frame` in its screen points) and the `label` in the user's language (\"Click here\", \"Type your email here\"). Say the step in one short sentence before calling it. It waits until the user clicks in the box (or its time runs out) and then returns what the window shows now, with new ids: point at the next step the same way, until the task is done. `wait: false` returns at once instead. `clear` takes the box away. It only shows: the user clicks and types.",
+            "Draw a big pulsing box round a place on the user's screen, with a short label beside it, to show where to click or type: one step at a time. Give the `id` from mac_look's last list (or a `frame` taken from a line of it, never a guess) and the `label` in the user's language (\"Click here\", \"Type your email here\"). Say the step in one short sentence before calling it. It waits until the user clicks in the box (or its time runs out) and then returns what the window shows now, with new ids: point at the next step the same way, until the task is done. `clear` takes the box away. It only shows: the user clicks and types.",
             json!({"type": "object", "properties": {
                 "id": {"type": "integer", "description": "The thing to point at, from mac_look's last list"},
                 "frame": {"type": "array", "items": {"type": "number"}, "description": "Instead of id: x, y, width, height in mac_look's screen points"},
                 "label": {"type": "string", "description": "A few words beside the box, in the user's language"},
                 "seconds": {"type": "integer", "description": "How long it stays at most (default 60)"},
-                "wait": {"type": "boolean", "description": "Wait for the user's click and look again (default true)"},
                 "clear": {"type": "boolean", "description": "Take the box away instead"}
             }}),
         ),
@@ -74,10 +73,24 @@ pub(super) fn call(name: &str, input: &Value) -> Option<Result<String, String>> 
         "mac_now_playing" => mac::now_playing().map(|v| mac::describe_playing(&v)),
         "mac_context" => mac::context().map(|v| mac::describe_context(&v).to_string()),
         "mac_screen" => mac::screen(input["whole"].as_bool().unwrap_or(false)).map(|v| screen_text(&v)),
-        "mac_look" => mac::elements(input["whole"].as_bool().unwrap_or(false)).map(|v| mac::describe_elements(&v)),
+        "mac_look" => look(input["whole"].as_bool().unwrap_or(false)),
         "mac_point" => point(input),
         _ => return None,
     })
+}
+
+/// Looks in a row with no box between them: more than this is a model
+/// looking again for what isn't there (a turn once looked 16 times).
+const LOOKS_IN_A_ROW: u32 = 2;
+
+fn look(whole: bool) -> Result<String, String> {
+    let n = mac::look_counted();
+    if n > LOOKS_IN_A_ROW {
+        return Ok(format!(
+            "Not looked: that would be look {n} in a row and the window is the same. Don't call mac_look again now. If the place is in the last list, mac_point it; if not, tell the user in one or two short sentences what you see instead (something covering it, another page open) and what they could do."
+        ));
+    }
+    mac::elements(whole).map(|v| mac::describe_elements(&v))
 }
 
 fn point(input: &Value) -> Result<String, String> {
@@ -100,9 +113,6 @@ fn point(input: &Value) -> Result<String, String> {
     };
     let generation = mac::point(frame, label, seconds)?;
     let round = if what.is_empty() { String::new() } else { format!(" round \"{what}\"") };
-    if input["wait"] == false {
-        return Ok(format!("shown: a box{round} on the screen, for {seconds} s or until the user clicks in it. Now tell them what to do there."));
-    }
     Ok(match mac::wait_point(generation) {
         mac::Gone::Clicked => {
             // Let the click open its menu or page before looking.

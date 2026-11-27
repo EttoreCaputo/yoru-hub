@@ -2218,6 +2218,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             guide_box::guide_box,
+            guide_box::guide_glass,
             notch::notch_content,
             notch::notch_geometry,
             notch::notch_talk,

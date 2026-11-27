@@ -330,8 +330,19 @@ fn take_off(helper: Option<Child>) {
     }
 }
 
+/// The guide's looks since the last box or the turn's start ([`look_counted`]).
+static LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Count a look by the guide (`mac_look`): how many in a row, this one too.
+/// A box, or a new turn, starts the count again.
+pub fn look_counted() -> u32 {
+    LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// Take the box away, if one is shown; who waits on it hears [`Gone::Stopped`].
+/// The guide's count of looks starts again ([`look_counted`]).
 pub fn clear_point() {
+    LOOKS.store(0, std::sync::atomic::Ordering::Relaxed);
     let generation = BOX.lock().unwrap().generation;
     end_box(generation, Gone::Stopped);
 }

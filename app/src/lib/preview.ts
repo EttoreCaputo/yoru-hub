@@ -878,6 +878,7 @@ const COMMANDS: Record<string, (a: Record<string, any>) => unknown> = {
     return folderView();
   },
   meeting_active: () => recording,
+  guide_glass: () => false,
   guide_box: () => ({ x: 420, y: 260, w: 140, h: 36, label: "Click “New issue” to start one" }),
   meeting_start: startMeeting,
   meeting_stop: stopMeeting,

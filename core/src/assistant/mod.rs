@@ -1107,10 +1107,15 @@ impl Assistant {
         base.memory = texts[1];
         base.instructions = texts.iter().sum::<usize>() - base.memory;
         base.tools = tools.iter().filter(|t| t.get("defer_loading").is_none()).map(|t| t.to_string().len()).sum();
-        for _ in 0..rounds {
+        for round in 0..rounds {
             let mut sizes = base;
             sizes.claude_messages(messages);
-            let body = json!({
+            // The last round answers with what there is rather than failing the turn.
+            let last = round + 1 == rounds;
+            if last && let Some(content) = messages.last_mut().filter(|m| m["role"] == "user").and_then(|m| m["content"].as_array_mut()) {
+                content.push(json!({"type": "text", "text": compat::LAST_ROUND}));
+            }
+            let mut body = json!({
                 "model": settings.model,
                 "max_tokens": MAX_TOKENS,
                 "system": system,
@@ -1120,6 +1125,9 @@ impl Assistant {
                 "output_config": {"effort": effort},
                 "cache_control": {"type": "ephemeral"},
             });
+            if last {
+                body["tool_choice"] = json!({"type": "none"});
+            }
             // A web search runs on Claude's side: its start comes in the
             // stream, its end with the answer.
             let mut search: Option<String> = None;
@@ -1205,11 +1213,15 @@ impl Assistant {
     /// couldn't be read) and log it: what it said, and whether it worked.
     fn run_one(&self, name: &str, input: Result<&Value, String>, board: &[Tool], external: &[ExternalTool], host: &dyn Host, actions: &mut Vec<Action>) -> (String, bool) {
         let asked = input.as_ref().map(|i| gist(i)).unwrap_or_default();
+        let started = Instant::now();
         let outcome = input.and_then(|input| self.call_tool(name, input, board, external, host));
         let (text, ok) = match outcome {
             Ok(text) => (text, true),
             Err(e) => (e, false),
         };
+        // Each call in the log, so a turn that loops can be read back.
+        let gist_of = |t: &str| t.chars().take(140).collect::<String>().replace('\n', " ⏎ ");
+        crate::hostlog::line("assistant", &format!("tool {name}({asked}) {} in {} ms: {}", if ok { "ok" } else { "failed" }, started.elapsed().as_millis(), gist_of(&text)));
         let shots = crate::mac::take_shots();
         let full = if text.chars().count() > 160 { text.chars().take(ACTION_TEXT).collect() } else { String::new() };
         actions.push(Action { tool: name.to_string(), asked, ok, summary: text.chars().take(160).collect(), text: full, shots });

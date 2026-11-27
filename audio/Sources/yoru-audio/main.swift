@@ -37,6 +37,7 @@
 // finished tracks. Yoru Hub starts it, so macOS asks for the microphone and
 // system audio permissions on Yoru's behalf.
 
+import AppKit
 import AVFoundation
 import Foundation
 
@@ -268,6 +269,13 @@ func run(_ body: @escaping () async throws -> Void) -> Never {
 }
 
 let args = CommandLine.arguments.dropFirst()
+// This program lives in Yoru.app's Contents/MacOS, so macOS takes it for Yoru
+// itself: one that talks to the window server (a screenshot, Accessibility)
+// was registered as a second Yoru in the foreground, with its icon in the
+// Dock while it ran. Saying first that it never shows keeps it out of the Dock.
+if let command = args.first, ["context", "spotify", "warm-text", "screen", "elements"].contains(command) {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+}
 switch args.first {
 case "sources":
     do { try printSources() } catch { fail("\(error)") }

@@ -46,6 +46,8 @@ impl Assistant {
     /// as it's written, before Live has answered.
     pub fn live_heard(&self, heard: &str) {
         if !heard.trim().is_empty() {
+            // A new request ends a guide waiting for a click (mac_point), as in respond_with.
+            crate::mac::clear_point();
             self.add_line("you", heard.trim(), Channel::Voice, Vec::new());
         }
     }

@@ -70,6 +70,9 @@ const TIGHT: Budget = Budget { max_tokens: 1024, json_max_tokens: 2048, loaded: 
 /// answer can be a long meeting's summary, with the thinking before it.
 const ROOMY: Budget = Budget { max_tokens: 4096, json_max_tokens: 16_384, loaded: 16, found: 12, memory_max: 12_000, result_max: 30_000, old_result_max: 2000, description_max: 1000, turns_kept: 10 };
 
+/// Told on a turn's last round, when no more tools can run.
+pub(super) const LAST_ROUND: &str = "No more tools this turn: answer the user now with what you have, in a few words. If you couldn't finish, say what you found and what is missing.";
+
 pub fn budget(brain: Brain) -> Budget {
     if matches!(brain, Brain::OpenAi | Brain::Google) { ROOMY } else { TIGHT }
 }
@@ -302,14 +305,20 @@ pub(super) fn run(a: &Assistant, brain: Brain, messages: &mut Vec<Value>, prompt
     // Each round's model and tool time, for voice-times.log.
     let mut times: Vec<String> = Vec::new();
     let log_times = |times: &[String]| crate::voice::time_log(&format!("host: brain {model}: {}", times.join(", ")));
-    for _ in 0..rounds {
+    for round in 0..rounds {
         let asked = Instant::now();
+        // The last round answers with what there is rather than failing the
+        // whole turn: no more tools.
+        let last = round + 1 == rounds;
         let tools = tool_list(&board_tools, &loaded, !findable.is_empty(), &budget);
         let mut all = vec![system.clone()];
         all.extend(messages.iter().cloned());
         // Only in the request, not kept in the conversation.
         if messages.last().is_some_and(|m| m["role"] == "tool") {
             all.push(json!({"role": "system", "content": reminder}));
+        }
+        if last {
+            all.push(json!({"role": "system", "content": LAST_ROUND}));
         }
         let size = all.iter().map(|m| m.to_string().len()).sum::<usize>() + Value::from(tools.clone()).to_string().len();
         let mut sizes = base;
@@ -319,7 +328,7 @@ pub(super) fn run(a: &Assistant, brain: Brain, messages: &mut Vec<Value>, prompt
             sizes.instructions += reminder.len();
         }
         let names: Vec<String> = tools.iter().filter_map(|t| t.pointer("/function/name").and_then(Value::as_str)).map(str::to_string).collect();
-        let body = request(brain, settings, json!({"messages": all, "tools": tools, "tool_choice": "auto"}), budget.max_tokens);
+        let body = request(brain, settings, json!({"messages": all, "tools": tools, "tool_choice": if last { "none" } else { "auto" }}), budget.max_tokens);
         let message = match on.as_deref_mut() {
             // A call written as words mustn't be read out.
             Some(on) => {

@@ -26,6 +26,7 @@
     dancing = false,
     reaction = null,
     follow = false,
+    bare = false,
     onpoke,
   }: {
     board: BoardState;
@@ -36,6 +37,8 @@
     dancing?: boolean;
     reaction?: { name: string; at: number } | null;
     follow?: boolean;
+    /** Without the board's black case: the figure alone, on glass. */
+    bare?: boolean;
     onpoke?: () => void;
   } = $props();
 
@@ -133,7 +136,7 @@
     </defs>
 
     <!-- The case, then the screen: true black, so the edge disappears. -->
-    <circle cx={C} cy={C} r={C - 1} fill="#050506" stroke="rgba(255,255,255,.07)" stroke-width="2" />
+    {#if !bare}<circle cx={C} cy={C} r={C - 1} fill="#050506" stroke="rgba(255,255,255,.07)" stroke-width="2" />{/if}
 
     {#if tint && !asleep}<circle class="halo" cx={C} cy={C} r={R * 2} fill="url(#{uid}-halo)" />{/if}
 

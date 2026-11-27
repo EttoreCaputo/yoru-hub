@@ -179,7 +179,12 @@ enum Command {
     /// services, the web (on Claude) and the board, and prints its answer. With --llm, a
     /// local language model answers instead, with the board's tools only
     Ask {
-        text: String,
+        /// What to ask; more than one are asked in turn, in one conversation
+        #[arg(required = true)]
+        text: Vec<String>,
+        /// Asked as if spoken (short answers said aloud), not typed
+        #[arg(long)]
+        voice: bool,
         /// it or en (default: what the text looks like)
         #[arg(long)]
         language: Option<String>,
@@ -339,7 +344,7 @@ fn main() -> ExitCode {
         Some(Command::Models { action }) => return models_command(action),
         Some(Command::Cloud { action }) => return cloud_command(action),
         Some(Command::Piper { action }) => return engine_command(tts::Engine::Piper, action),
-        Some(Command::Ask { text, language, port, llm }) => return ask(&text, language.as_deref(), port, &llm),
+        Some(Command::Ask { text, voice, language, port, llm }) => return ask(&text, voice, language.as_deref(), port, &llm),
         Some(Command::Inbox { args }) => return inbox_command(&args),
         Some(Command::Memory { args }) => return memory_command(&args),
         Some(Command::Watch { args }) => return watch_command(&args),
@@ -707,28 +712,31 @@ fn timer(language: Option<&str>, args: &[String]) -> ExitCode {
     }
 }
 
-fn ask(text: &str, language: Option<&str>, port: Option<String>, args: &LlmArgs) -> ExitCode {
+fn ask(texts: &[String], voice: bool, language: Option<&str>, port: Option<String>, args: &LlmArgs) -> ExitCode {
     if args.llm.is_some() {
-        return ask_local(text, language, port, args);
+        return ask_local(&texts.join(" "), language, port, args);
     }
     let assistant = open_assistant();
     let _connectors = start_connectors(&assistant, Some(Duration::from_secs(10)));
-    let language = language.unwrap_or_else(|| intents::guess_language(text));
     let host = CliHost { board: board(port) };
-    match assistant.respond(text, Some(language), Channel::Text, &host) {
-        Ok(reply) => {
-            for a in &reply.actions {
-                eprintln!("{}{}: {}", a.tool, if a.ok { "" } else { " failed" }, a.summary);
+    let channel = if voice { Channel::Voice } else { Channel::Text };
+    for text in texts {
+        let language = language.unwrap_or_else(|| intents::guess_language(text));
+        match assistant.respond(text, Some(language), channel, &host) {
+            Ok(reply) => {
+                for a in &reply.actions {
+                    eprintln!("{}{}: {}", a.tool, if a.ok { "" } else { " failed" }, a.summary);
+                }
+                println!("{}", reply.text);
+                eprintln!("{} in {:.1} s", reply.model, reply.elapsed_ms as f64 / 1000.0);
             }
-            println!("{}", reply.text);
-            eprintln!("{} in {:.1} s", reply.model, reply.elapsed_ms as f64 / 1000.0);
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+    ExitCode::SUCCESS
 }
 
 /// What the assistant does from the command line: the board through a
