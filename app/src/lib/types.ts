@@ -394,10 +394,21 @@ export type MeetingEvent =
   | { kind: "summary_failed"; id: string; message: string }
   | { kind: "todos" };
 export type Onboarding = { done: boolean; tour_version: number };
-/** Where a Mac permission stands (`unknown`: never asked). */
-export type PermissionState = "granted" | "denied" | "restricted" | "unknown" | "unsupported";
-export type PermissionKind = "microphone" | "calendar" | "system_audio";
-/** The microphone is required; the calendar and the system audio are for meetings. */
+/** Where a Mac permission stands (`unknown`: never asked; `unreadable`: macOS
+ *  doesn't say, only System Settings shows it). */
+export type PermissionState = "granted" | "denied" | "restricted" | "unknown" | "unsupported" | "unreadable";
+export type PermissionKind =
+  | "microphone"
+  | "calendar"
+  | "system_audio"
+  | "screen"
+  | "accessibility"
+  | "automation"
+  | "bluetooth"
+  | "local_network";
+/** The microphone is required; the calendar and the system audio are for
+ *  meetings; the screen, Accessibility and Automation for the Mac tools;
+ *  Bluetooth for the Pocket; the local network for the board on WiFi. */
 export type Permissions = Record<PermissionKind, PermissionState>;
 
 /** A bridge event: `kind` and its fields, plus the board it comes from. */

@@ -2,9 +2,11 @@
   The Mac's permissions, as one panel of settings: each row its icon, what
   it's for, where it stands and the button that asks (macOS's prompt, again
   after a no; System Settings for one a profile holds). The microphone is
-  required; the others are for meetings. Read again every second while
-  shown, so a switch flipped in System Settings shows here at once; a
-  permission just given lights up (`ongrant` tells the first run).
+  required. Settings (`manage`) lists them all and always offers System
+  Settings beside, so any can be changed at any time; the first run and the
+  gate show only `kinds`. Read again every second while shown, so a switch
+  flipped in System Settings shows here at once; a permission just given
+  lights up (`ongrant` tells the first run).
 -->
 <script lang="ts">
   import { call } from "../api";
@@ -14,12 +16,31 @@
   import type { PermissionKind } from "../types";
   import Icon from "./Icon.svelte";
 
-  /** In Settings, a granted one can be changed too (macOS turns it off, not the app). */
-  /** `hints`: a shorter line per permission (the first run's). */
-  let { manage = false, hints, ongrant }: { manage?: boolean; hints?: Record<PermissionKind, string>; ongrant?: (kind: PermissionKind) => void } = $props();
+  /** Every permission, in Settings' order. */
+  const ALL: PermissionKind[] = ["microphone", "calendar", "system_audio", "screen", "accessibility", "automation", "bluetooth", "local_network"];
+  /** Those the first run and the gate ask for: hearing you, and meetings. */
+  const ESSENTIAL: PermissionKind[] = ["microphone", "calendar", "system_audio"];
 
-  const KINDS: PermissionKind[] = ["microphone", "calendar", "system_audio"];
-  const ICON: Record<PermissionKind, IconName> = { microphone: "mic", calendar: "calendar", system_audio: "volume" };
+  /** In Settings, every one can be changed too (macOS turns it off, not the app). */
+  /** `hints`: a shorter line per permission (the first run's). */
+  let {
+    manage = false,
+    hints,
+    ongrant,
+    kinds = manage ? ALL : ESSENTIAL,
+  }: { manage?: boolean; hints?: Partial<Record<PermissionKind, string>>; ongrant?: (kind: PermissionKind) => void; kinds?: PermissionKind[] } = $props();
+
+  const KINDS = $derived(kinds);
+  const ICON: Record<PermissionKind, IconName> = {
+    microphone: "mic",
+    calendar: "calendar",
+    system_audio: "volume",
+    screen: "monitor",
+    accessibility: "eye",
+    automation: "sliders",
+    bluetooth: "bluetooth",
+    local_network: "wifi",
+  };
   const t = $derived(i18n.t.permissions);
   let asking = $state<PermissionKind | null>(null);
   /** Those granted while shown: they play their light once. */
@@ -72,10 +93,15 @@
           {#if state === "denied" || state === "restricted"}<span class="off">{t.denied}</span>{/if}
         </div>
         <div class="how">
-          {#if state === "granted"}
+          {#if state === "unreadable"}
+            <button class="btn quiet small" onclick={() => call("open_privacy", { kind }).catch(() => {})}>{t.openSettings}</button>
+          {:else if state === "granted"}
             <span class="tag done ok">{t.granted}</span>
             {#if manage}<button class="btn quiet small" onclick={() => call("open_privacy", { kind }).catch(() => {})}>{t.change}</button>{/if}
           {:else}
+            {#if manage && state !== "restricted"}
+              <button class="btn quiet small" onclick={() => call("open_privacy", { kind }).catch(() => {})}>{t.change}</button>
+            {/if}
             <button class="btn small" class:primary={kind === "microphone"} disabled={!!asking} onclick={() => ask(kind)}>
               {asking === kind ? t.asking : state === "restricted" ? t.openSettings : state === "denied" ? t.askAgain : t.allow}
             </button>

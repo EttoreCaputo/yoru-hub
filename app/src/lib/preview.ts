@@ -635,7 +635,16 @@ const boards: DeviceInfo[] = offline
     ];
 const shownBoard = () => boards.find((b) => b.current) ?? null;
 let onboardingDone = !params.has("setup");
-const permissions = { microphone: params.get("mic") ?? "granted", calendar: params.has("setup") ? "unknown" : "granted", system_audio: params.has("setup") ? "unknown" : "granted" };
+const permissions = {
+  microphone: params.get("mic") ?? "granted",
+  calendar: params.has("setup") ? "unknown" : "granted",
+  system_audio: params.has("setup") ? "unknown" : "granted",
+  screen: "unknown",
+  accessibility: "granted",
+  automation: "denied",
+  bluetooth: "granted",
+  local_network: "unreadable",
+};
 // iCloud sync on, this Mac the doer, a fetch a minute ago.
 let icloud = {
   on: true,
