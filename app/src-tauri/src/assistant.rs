@@ -444,6 +444,12 @@ pub fn rename_conversation(app: AppHandle, state: State<AppState>, id: String, t
     Ok(())
 }
 
+/// A picture Yoru read the screen from (`Action.shots`), as a `data:` URL; none once it's gone.
+#[tauri::command]
+pub fn chat_shot(name: String) -> Option<String> {
+    yoru_core::mac::shot_data_url(&name)
+}
+
 /// The conversation's title.
 #[tauri::command]
 pub fn chat_title(state: State<AppState>) -> ChatTitle {

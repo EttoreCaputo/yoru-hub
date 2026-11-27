@@ -8,6 +8,7 @@
   import { i18n } from "../i18n/index.svelte";
   import { store } from "../store.svelte";
   import type { ChatLine } from "../types";
+  import ChatShot from "./ChatShot.svelte";
   import ConfirmCard from "./ConfirmCard.svelte";
   import Markdown from "./Markdown.svelte";
   import { ago } from "./when";
@@ -16,6 +17,8 @@
   const t = $derived(i18n.t.conversation);
   const shown = $derived(lines ?? store.chat);
   const failed = (l: ChatLine) => l.from === "yoru" && l.text.startsWith("(error:");
+  // The screen pictures Yoru read for this answer, in order.
+  const shots = (l: ChatLine) => (l.actions ?? []).flatMap((a) => a.shots ?? []);
 </script>
 
 <ol class="log">
@@ -31,15 +34,31 @@
       {:else}
         <p class="text">{l.text}</p>
       {/if}
+      {#if shots(l).length}
+        <!-- What Yoru saw: shown, not folded, since the answer is about it. -->
+        <div class="shots">
+          <span class="faint">{t.looked}</span>
+          <div class="row">{#each shots(l) as s (s)}<ChatShot name={s} />{/each}</div>
+        </div>
+      {/if}
       {#if l.actions?.length}
         <details class="tools">
           <summary>{t.used(l.actions.length)}</summary>
           <ul class="well">
             {#each l.actions as a, j (j)}
               <li>
-                <span class="dot {a.ok ? 'done' : 'wrong'}"></span>
-                <span class="mono">{a.tool}</span>
-                <span class="dim">{a.ok ? a.summary : `${t.failed}: ${a.summary}`}</span>
+                <div class="head">
+                  <span class="dot {a.ok ? 'done' : 'wrong'}"></span>
+                  <span class="mono">{a.tool}</span>
+                  <span class="dim">{a.ok ? a.summary : `${t.failed}: ${a.summary}`}</span>
+                </div>
+                {#if a.text}
+                  <!-- All of what the tool said: what the model actually read. -->
+                  <details class="input">
+                    <summary>{t.input}</summary>
+                    <pre class="mono">{a.text}</pre>
+                  </details>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -146,6 +165,11 @@
     gap: 6px;
   }
   .tools li {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .tools .head {
     display: flex;
     gap: 8px;
     align-items: center;
@@ -155,6 +179,34 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .input summary {
+    font-size: var(--fs-small);
+    margin-left: 16px;
+  }
+  .input pre {
+    margin: 6px 0 2px 16px;
+    padding: 8px 10px;
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    border-radius: 8px;
+    background: var(--ink-3);
+    user-select: text;
+  }
+  .shots {
+    margin-top: 10px;
+    display: grid;
+    gap: 6px;
+    font-size: var(--fs-meta);
+  }
+  .shots .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .dots {
     display: inline-flex;

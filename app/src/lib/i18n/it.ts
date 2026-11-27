@@ -226,6 +226,12 @@ const it: Messages = {
     voice: "a voce",
     used: (n: number) => (n === 1 ? "ha usato 1 strumento" : `ha usato ${n} strumenti`),
     failed: "non riuscito",
+    looked: "Cosa ha guardato Yoru",
+    input: "Cosa ha letto",
+    shotOpen: "Mostra in grande",
+    shotClose: "Chiudi",
+    shotAlt: "Lo schermo come l'ha visto Yoru",
+    shotGone: "(l'immagine non è più conservata)",
     suggestions: ["Novità?", "Cosa c'è domani?", "Quali issue aspettano me?"],
   },
 

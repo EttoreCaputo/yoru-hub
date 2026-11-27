@@ -301,7 +301,17 @@ pub struct Action {
     pub ok: bool,
     /// The start of what it said, or why it failed.
     pub summary: String,
+    /// What it said in full, as the model got it (cut at [`ACTION_TEXT`]),
+    /// so the chat shows what Yoru actually read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// The pictures it read the screen from (`mac::shot_file`): the model got their text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<String>,
 }
+
+/// The most of a tool's answer kept in the chat.
+const ACTION_TEXT: usize = 12_000;
 
 /// What came of a request.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1200,7 +1210,9 @@ impl Assistant {
             Ok(text) => (text, true),
             Err(e) => (e, false),
         };
-        actions.push(Action { tool: name.to_string(), asked, ok, summary: text.chars().take(160).collect() });
+        let shots = crate::mac::take_shots();
+        let full = if text.chars().count() > 160 { text.chars().take(ACTION_TEXT).collect() } else { String::new() };
+        actions.push(Action { tool: name.to_string(), asked, ok, summary: text.chars().take(160).collect(), text: full, shots });
         (text, ok)
     }
 

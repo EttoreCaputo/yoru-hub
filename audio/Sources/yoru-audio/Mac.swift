@@ -128,12 +128,30 @@ private func recognizeText(_ image: CGImage) throws -> String {
     return lines.joined(separator: "\n")
 }
 
+/// The picture a read was made from, for Yoru Hub's chat: what Yoru saw.
+/// A JPEG at most `shotWidth` pixels wide; nothing leaves the Mac.
+private let shotWidth = 1600
+
+func saveShot(_ image: CGImage, to path: String) {
+    let scale = min(1, CGFloat(shotWidth) / CGFloat(image.width))
+    let size = NSSize(width: (CGFloat(image.width) * scale).rounded(), height: (CGFloat(image.height) * scale).rounded())
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8, samplesPerPixel: 4,
+                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSGraphicsContext.current?.imageInterpolation = .high
+    NSImage(cgImage: image, size: .zero).draw(in: NSRect(origin: .zero, size: size))
+    NSGraphicsContext.restoreGraphicsState()
+    guard let data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.72]) else { return }
+    try? data.write(to: URL(fileURLWithPath: path))
+}
+
 /// Characters of the screen's text sent back: a full page of code or mail.
 private let screenChars = 12_000
 
 /// `yoru-audio screen [--whole]`: the text on the front window (or the
 /// whole main screen), read on the device. Nothing is saved.
-func screenText(whole: Bool) async throws {
+func screenText(whole: Bool, shot: String? = nil) async throws {
     // Yoru Hub asks for it first: macOS shows no prompt for a helper.
     guard CGPreflightScreenCaptureAccess() else {
         emit(["error": "not_allowed", "message": "Yoru isn't allowed to record the screen (System Settings, Privacy & Security, Screen & System Audio Recording)"])
@@ -161,6 +179,7 @@ func screenText(whole: Bool) async throws {
     config.width = Int(filter.contentRect.width * scale)
     config.height = Int(filter.contentRect.height * scale)
     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    if let shot { saveShot(image, to: shot) }
     let text = try recognizeText(image)
     out["text"] = String(text.prefix(screenChars))
     if text.count > screenChars { out["cut"] = true }

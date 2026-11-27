@@ -21,10 +21,10 @@
 //   yoru-audio talk
 //       The Mac as Yoru's microphone and speaker, for the Yoru in the
 //       notch: commands on stdin, audio on stdout (Talk.swift).
-//   yoru-audio context | spotify | screen [--whole] | warm-text
+//   yoru-audio context | spotify | screen [--whole] [--shot <file>] | warm-text
 //       What the user is doing on the Mac, when they ask Yoru: the app in
 //       front and its page, Spotify's track, the screen's text (Mac.swift).
-//   yoru-audio elements [--whole] | highlight --frame x,y,w,h [--label t] [--seconds n]
+//   yoru-audio elements [--whole] [--shot <file>] | highlight --frame x,y,w,h [--label t] [--seconds n]
 //       What the user's window shows and where, and a box drawn round the
 //       place to click, for Yoru to guide them (Guide.swift).
 //   yoru-audio transcribe <file> --model <folder> [--language <code>] [--speakers <folder>]
@@ -340,10 +340,12 @@ case "warm-text":
     warmText()
 case "screen":
     let whole = args.contains("--whole")
-    run { try await screenText(whole: whole) }
+    let shot = args.firstIndex(of: "--shot").flatMap { args.index(after: $0) < args.endIndex ? args[args.index(after: $0)] : nil }
+    run { try await screenText(whole: whole, shot: shot) }
 case "elements":
     let whole = args.contains("--whole")
-    run { try await screenElements(whole: whole) }
+    let shot = args.firstIndex(of: "--shot").flatMap { args.index(after: $0) < args.endIndex ? args[args.index(after: $0)] : nil }
+    run { try await screenElements(whole: whole, shot: shot) }
 case "highlight":
     var rest = args.dropFirst()
     var frame: CGRect?
@@ -391,5 +393,5 @@ case "record":
     keep = timer
     dispatchMain()
 default:
-    fail("usage: yoru-audio sources | record <folder> [--system | --app <bundle id>] [--mic <uid|default>]... | finalize <folder> | import <file> <folder> | model <folder> [--download] | transcribe <file> --model <folder> [--language <code>] [--speakers <folder>] | listen --model <folder> | voiceprint --model <folder> | talk | context | spotify | screen [--whole] | warm-text")
+    fail("usage: yoru-audio sources | record <folder> [--system | --app <bundle id>] [--mic <uid|default>]... | finalize <folder> | import <file> <folder> | model <folder> [--download] | transcribe <file> --model <folder> [--language <code>] [--speakers <folder>] | listen --model <folder> | voiceprint --model <folder> | talk | context | spotify | screen [--whole] [--shot <file>] | elements [--whole] [--shot <file>] | warm-text")
 }

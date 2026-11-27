@@ -228,6 +228,12 @@ const en = {
     voice: "spoken",
     used: (n: number) => (n === 1 ? "used 1 tool" : `used ${n} tools`),
     failed: "failed",
+    looked: "What Yoru looked at",
+    input: "What he read",
+    shotOpen: "Show it big",
+    shotClose: "Close",
+    shotAlt: "The screen as Yoru saw it",
+    shotGone: "(the picture is no longer kept)",
     suggestions: ["Anything new?", "What's on tomorrow?", "Which issues are waiting on me?"],
   },
 

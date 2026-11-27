@@ -166,6 +166,13 @@ let chat: ChatLine[] = [
     actions: [
       { tool: "get_inbox", ok: true, summary: "5 notifications, 2 unread" },
       { tool: "linear__list_issues", ok: true, summary: "3 issues assigned to you" },
+      {
+        tool: "mac_look",
+        ok: true,
+        summary: "Linear, window \"My issues\": 1 button \"New issue\", 3 rows…",
+        text: "Linear, window \"My issues\":\n1 button \"New issue\" at 1180,92\n2 row \"YOR-142 Pairing screen\" at 420,210\n3 row \"YOR-131 Notch timer\" at 420,250\n4 row \"YOR-128 Sleep mode\" at 420,290\n\nOn screen: My issues · Assigned · Due Friday",
+        shots: ["preview.jpg"],
+      },
     ],
     at: now() - 40 * MIN + 9000,
   },
@@ -770,6 +777,11 @@ const COMMANDS: Record<string, (a: Record<string, any>) => unknown> = {
     emit("conversations", conversations());
   },
   chat: () => chat,
+  chat_shot: () =>
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000"><rect width="1600" height="1000" fill="#1c1a24"/><rect width="1600" height="36" fill="#2a2733"/><rect x="0" y="36" width="300" height="964" fill="#232029"/><g fill="#3a3646">${[0, 1, 2, 3, 4].map((i) => `<rect x="360" y="${140 + i * 70}" width="${900 - i * 80}" height="40" rx="8"/>`).join("")}</g><rect x="1300" y="70" width="220" height="44" rx="10" fill="#5e6ad2"/></svg>`,
+    ),
   context_use: () =>
     chat.length
       ? {
@@ -866,7 +878,7 @@ const COMMANDS: Record<string, (a: Record<string, any>) => unknown> = {
     return folderView();
   },
   meeting_active: () => recording,
-  guide_box: () => ({ x: 420, y: 260, w: 140, h: 36, label: "Click here" }),
+  guide_box: () => ({ x: 420, y: 260, w: 140, h: 36, label: "Click “New issue” to start one" }),
   meeting_start: startMeeting,
   meeting_stop: stopMeeting,
   rename_meeting: (a) => {

@@ -171,7 +171,7 @@ private func covered(_ text: Element, by controls: [Element]) -> Bool {
 
 /// `yoru-audio elements [--whole]`: what the window the user works in shows
 /// and where, for Yoru to say where to click.
-func screenElements(whole: Bool) async throws {
+func screenElements(whole: Bool, shot: String? = nil) async throws {
     let trusted = AXIsProcessTrusted()
     let canCapture = CGPreflightScreenCaptureAccess()
     guard trusted || canCapture else {
@@ -209,6 +209,7 @@ func screenElements(whole: Bool) async throws {
             config.width = Int(filter.contentRect.width * scale)
             config.height = Int(filter.contentRect.height * scale)
             image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            if let image, let shot { saveShot(image, to: shot) }
         }
         lap("capture")
     } else {

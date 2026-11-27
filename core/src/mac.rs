@@ -86,8 +86,11 @@ pub fn screen(whole: bool) -> Result<Value, String> {
     if !permissions::ask_screen() {
         return Err("Yoru isn't allowed to record the screen yet: turn him on in System Settings, Privacy & Security, Screen & System Audio Recording, then ask again".into());
     }
-    let args: &[&str] = if whole { &["screen", "--whole"] } else { &["screen"] };
-    helper_json(args, SCREEN_TIMEOUT)
+    let mut args = vec!["screen"];
+    if whole {
+        args.push("--whole");
+    }
+    with_shot(&mut args, |args| helper_json(args, SCREEN_TIMEOUT))
 }
 
 /// What the window the user works in shows (or the whole screen's), each
@@ -95,9 +98,12 @@ pub fn screen(whole: bool) -> Result<Value, String> {
 pub fn elements(whole: bool) -> Result<Value, String> {
     permissions::ask_accessibility();
     permissions::ask_screen();
-    let args: &[&str] = if whole { &["elements", "--whole"] } else { &["elements"] };
+    let mut args = vec!["elements"];
+    if whole {
+        args.push("--whole");
+    }
     let started = Instant::now();
-    let v = helper_json(args, LOOK_TIMEOUT).inspect_err(|e| crate::hostlog::line(TARGET, &format!("look failed after {} ms: {e}", started.elapsed().as_millis())))?;
+    let v = with_shot(&mut args, |args| helper_json(args, LOOK_TIMEOUT)).inspect_err(|e| crate::hostlog::line(TARGET, &format!("look failed after {} ms: {e}", started.elapsed().as_millis())))?;
     crate::hostlog::line(
         TARGET,
         &format!("look at {}: {} things in {} ms ({})", v["app"].as_str().unwrap_or("?"), v["elements"].as_array().map_or(0, Vec::len), started.elapsed().as_millis(), v["times"].as_str().unwrap_or("")),
@@ -105,6 +111,84 @@ pub fn elements(whole: bool) -> Result<Value, String> {
     let seen = v["elements"].as_array().map(|list| list.iter().filter_map(|e| Some((e["id"].as_u64()?, frame_of(&e["frame"])?, e["label"].as_str().unwrap_or_default().to_string()))).collect()).unwrap_or_default();
     *SEEN.lock().unwrap() = seen;
     Ok(v)
+}
+
+// The pictures the reads were made from (docs/assistant.md, The Mac): kept
+// in `shots/` in the data folder so the chat shows what Yoru saw, next to
+// the text he was given. The model gets the text only.
+
+/// The newest pictures kept; older ones go.
+const SHOTS_KEPT: usize = 300;
+
+thread_local! {
+    /// The pictures taken by the tool running on this thread, for its chat line.
+    static SHOTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn shots_dir() -> Option<PathBuf> {
+    crate::paths::data_dir().map(|d| d.join("shots"))
+}
+
+/// Run the helper with `--shot <file>` added, and remember the picture it saved.
+fn with_shot(args: &mut Vec<&str>, run: impl FnOnce(&[&str]) -> Result<Value, String>) -> Result<Value, String> {
+    let file = shots_dir().and_then(|dir| {
+        std::fs::create_dir_all(&dir).ok()?;
+        prune_shots(&dir);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        Some(dir.join(format!("{stamp}-{}.jpg", std::process::id() as u64 ^ thread_id())))
+    });
+    let path = file.as_ref().map(|f| f.to_string_lossy().into_owned());
+    let mut all: Vec<&str> = args.clone();
+    if let Some(path) = &path {
+        all.extend(["--shot", path.as_str()]);
+    }
+    let v = run(&all)?;
+    if let Some(file) = file.filter(|f| f.is_file())
+        && let Some(name) = file.file_name().and_then(|n| n.to_str())
+    {
+        SHOTS.with(|s| s.borrow_mut().push(name.to_string()));
+    }
+    Ok(v)
+}
+
+/// A number for this thread, so two reads at once don't share a file name.
+fn thread_id() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    thread::current().id().hash(&mut h);
+    h.finish() % 100_000
+}
+
+fn prune_shots(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut names: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "jpg")).collect();
+    if names.len() < SHOTS_KEPT {
+        return;
+    }
+    // The names start with the time: oldest first.
+    names.sort();
+    for old in &names[..names.len() + 1 - SHOTS_KEPT] {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// The pictures the tool that just ran on this thread took, emptied.
+pub fn take_shots() -> Vec<String> {
+    SHOTS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+/// The file of the picture `name` ([`take_shots`]), if it is still kept.
+pub fn shot_file(name: &str) -> Option<PathBuf> {
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') && !name.starts_with('.');
+    let file = shots_dir()?.join(name);
+    (plain && file.is_file()).then_some(file)
+}
+
+/// The picture `name` as a `data:` URL, for the chat to show.
+pub fn shot_data_url(name: &str) -> Option<String> {
+    use base64::Engine;
+    let bytes = std::fs::read(shot_file(name)?).ok()?;
+    Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 /// The things [`elements`] saw last: id, frame, label.
