@@ -3,6 +3,10 @@
 //! that is when the user asks ("what song is this?", "what's on my
 //! screen?"). Found like a service's tools (service "Mac"), and given to
 //! Gemini Live as they are: they are few, and asked for by voice.
+//!
+//! `mac_look` and `mac_point` guide the user through a problem on screen,
+//! a step at a time: look, draw a box round the place to click or type,
+//! say what to do; look again when they did it.
 
 use serde_json::{Value, json};
 
@@ -40,6 +44,22 @@ pub fn tools() -> Vec<ExternalTool> {
             "The text on the user's screen now, read on the Mac itself: the front window's, or the whole screen's with `whole`. For \"read this\", \"what does this error say?\", \"summarize what's on my screen\". It reads text only, not pictures; nothing is kept.",
             json!({"type": "object", "properties": {"whole": {"type": "boolean", "description": "The whole screen rather than the front window (default false)"}}}),
         ),
+        tool(
+            "mac_look",
+            "Look at the window the user works in to guide them on screen: its buttons, menus, fields and text, each with an id and where it is. Use it when the user asks how to do something on the Mac, where to click, or for help with a problem or error they see; then point at the place with mac_point. `whole` for the whole screen.",
+            json!({"type": "object", "properties": {"whole": {"type": "boolean", "description": "The whole screen rather than the window (default false)"}}}),
+        ),
+        tool(
+            "mac_point",
+            "Draw a big pulsing box round a place on the user's screen, with a short label beside it, to show where to click or type: one step at a time. Give the `id` from mac_look's last list (or a `frame` in its screen points) and the `label` in the user's language (\"Click here\", \"Type your email here\"). Then tell them in a sentence what to do; when they did it, mac_look again for the next step. The box goes when they click in it. `clear` takes it away. It only shows: the user clicks.",
+            json!({"type": "object", "properties": {
+                "id": {"type": "integer", "description": "The thing to point at, from mac_look's last list"},
+                "frame": {"type": "array", "items": {"type": "number"}, "description": "Instead of id: x, y, width, height in mac_look's screen points"},
+                "label": {"type": "string", "description": "A few words beside the box, in the user's language"},
+                "seconds": {"type": "integer", "description": "How long it stays at most (default 60)"},
+                "clear": {"type": "boolean", "description": "Take the box away instead"}
+            }}),
+        ),
     ]
 }
 
@@ -52,8 +72,33 @@ pub(super) fn call(name: &str, input: &Value) -> Option<Result<String, String>> 
         "mac_now_playing" => mac::now_playing().map(|v| mac::describe_playing(&v)),
         "mac_context" => mac::context().map(|v| mac::describe_context(&v).to_string()),
         "mac_screen" => mac::screen(input["whole"].as_bool().unwrap_or(false)).map(|v| screen_text(&v)),
+        "mac_look" => mac::elements(input["whole"].as_bool().unwrap_or(false)).map(|v| mac::describe_elements(&v)),
+        "mac_point" => point(input),
         _ => return None,
     })
+}
+
+fn point(input: &Value) -> Result<String, String> {
+    if input["clear"] == true {
+        mac::clear_point();
+        return Ok("the box is gone".into());
+    }
+    let label = input["label"].as_str().unwrap_or_default();
+    let seconds = input["seconds"].as_u64().unwrap_or(60).clamp(3, 600) as u32;
+    let (frame, what) = match (input["id"].as_u64(), input["frame"].as_array()) {
+        (Some(id), _) => mac::seen(id).ok_or(format!("no {id} in the last look: call mac_look first"))?,
+        (None, Some(n)) if n.len() == 4 => {
+            let n: Vec<f64> = n.iter().filter_map(Value::as_f64).collect();
+            if n.len() != 4 || n[2] <= 0.0 || n[3] <= 0.0 {
+                return Err("frame: x, y, width, height".into());
+            }
+            ([n[0], n[1], n[2], n[3]], String::new())
+        }
+        _ => return Err("give the id from mac_look, or a frame".into()),
+    };
+    mac::point(frame, label, seconds)?;
+    let round = if what.is_empty() { String::new() } else { format!(" round \"{what}\"") };
+    Ok(format!("shown: a box{round} on the screen, for {seconds} s or until the user clicks in it. Now tell them what to do there."))
 }
 
 fn screen_text(v: &Value) -> String {
@@ -78,6 +123,15 @@ mod tests {
         let v = json!({"app": "Xcode", "window": "main.swift", "text": "let a = 1"});
         assert_eq!(screen_text(&v), "Xcode, window \"main.swift\", its text top to bottom:\nlet a = 1");
         assert_eq!(screen_text(&json!({"app": "Finder", "whole_screen": true, "text": " "})), "the whole screen: no text on it");
+    }
+
+    #[test]
+    fn pointing_needs_a_place() {
+        if mac::available() {
+            assert!(call("mac_point", &json!({"id": 999_999})).unwrap().unwrap_err().contains("mac_look first"));
+            assert!(call("mac_point", &json!({"label": "here"})).unwrap().is_err());
+            assert!(call("mac_point", &json!({"frame": [1, 2, 0, 3]})).unwrap().is_err());
+        }
     }
 
     #[test]

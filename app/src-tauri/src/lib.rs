@@ -2104,6 +2104,7 @@ pub fn run() {
             let timers = Arc::new(Timers::open(timers::default_file()));
             let dir = assistant_mod::default_dir();
             let the_assistant = Arc::new(Assistant::open(dir.clone(), timers.clone()));
+            the_assistant.tell_limits();
             the_assistant.adopt_routines(&settings.ui_language.clone().unwrap_or_else(|| yoru_core::intents::system_language().into()));
             let watchers = Arc::new(Watchers::open(dir.map(|d| d.join("watchers.json"))));
             let (hub, hub_error) = match Hub::start() {

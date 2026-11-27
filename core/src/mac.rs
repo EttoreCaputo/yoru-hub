@@ -8,10 +8,15 @@
 //! library shipped next to the app (`audio/Sources/YoruNowPlaying`), and
 //! prints it. Should Apple close that, Spotify's own AppleScript still
 //! answers. The rest is `yoru-audio context` and `yoru-audio screen`.
+//!
+//! To guide the user ("where do I click?"), [`elements`] lists what the
+//! window shows and where (`yoru-audio elements`), and [`point`] draws a box
+//! round one of them (`yoru-audio highlight`): Yoru points, the user acts.
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -79,6 +84,82 @@ pub fn screen(whole: bool) -> Result<Value, String> {
     }
     let args: &[&str] = if whole { &["screen", "--whole"] } else { &["screen"] };
     helper_json(args, SCREEN_TIMEOUT)
+}
+
+/// What the window the user works in shows (or the whole screen's), each
+/// thing with an id [`point`] takes, and where it is.
+pub fn elements(whole: bool) -> Result<Value, String> {
+    permissions::ask_accessibility();
+    permissions::ask_screen();
+    let args: &[&str] = if whole { &["elements", "--whole"] } else { &["elements"] };
+    let v = helper_json(args, SCREEN_TIMEOUT)?;
+    let seen = v["elements"].as_array().map(|list| list.iter().filter_map(|e| Some((e["id"].as_u64()?, frame_of(&e["frame"])?, e["label"].as_str().unwrap_or_default().to_string()))).collect()).unwrap_or_default();
+    *SEEN.lock().unwrap() = seen;
+    Ok(v)
+}
+
+/// The things [`elements`] saw last: id, frame, label.
+static SEEN: Mutex<Vec<(u64, [f64; 4], String)>> = Mutex::new(Vec::new());
+/// The box on screen now.
+static SHOWN: Mutex<Option<Child>> = Mutex::new(None);
+
+fn frame_of(v: &Value) -> Option<[f64; 4]> {
+    let n: Vec<f64> = v.as_array()?.iter().filter_map(Value::as_f64).collect();
+    (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| [n[0], n[1], n[2], n[3]])
+}
+
+/// Where the thing `id` of the last [`elements`] is, and what it says.
+pub fn seen(id: u64) -> Option<([f64; 4], String)> {
+    SEEN.lock().unwrap().iter().find(|(i, ..)| *i == id).map(|(_, f, l)| (*f, l.clone()))
+}
+
+/// A box round `frame` (screen points, from the top left) with `label`
+/// beside it, over every app, for `seconds` or until the user clicks in it.
+/// The one before goes.
+pub fn point(frame: [f64; 4], label: &str, seconds: u32) -> Result<(), String> {
+    clear_point();
+    let mut cmd = Command::new(crate::meetings::helper().map_err(|e| e.to_string())?);
+    let frame = frame.iter().map(|n| format!("{n:.0}")).collect::<Vec<_>>().join(",");
+    cmd.args(["highlight", "--frame", &frame, "--label", label, "--seconds", &seconds.to_string()]);
+    let child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    *SHOWN.lock().unwrap() = Some(child);
+    Ok(())
+}
+
+/// Take the box away, if one is shown.
+pub fn clear_point() {
+    if let Some(mut child) = SHOWN.lock().unwrap().take() {
+        // SIGTERM fades it; a box already gone is only reaped.
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = Command::new("/bin/kill").arg(child.id().to_string()).status();
+        }
+        let _ = child.wait();
+    }
+}
+
+/// What [`elements`] saw, as the model reads it: a line each, `id role
+/// "label" at x,y size w×h`.
+pub fn describe_elements(v: &Value) -> String {
+    let what = match v["window"].as_str().filter(|w| !w.is_empty()) {
+        Some(window) => format!("{}, window \"{window}\"", v["app"].as_str().unwrap_or_default()),
+        None => format!("{} (the whole screen)", v["app"].as_str().unwrap_or_default()),
+    };
+    let mut out = format!("{what}. Screen points from the top left; ids for mac_point.\n");
+    if v["accessibility"] == "not_allowed" {
+        out.push_str("(Yoru isn't allowed Accessibility: only text read from the screen, no controls.)\n");
+    }
+    if v["screen_recording"] == "not_allowed" {
+        out.push_str("(Yoru isn't allowed Screen Recording: only the controls, no text read from the screen.)\n");
+    }
+    for e in v["elements"].as_array().into_iter().flatten() {
+        let Some([x, y, w, h]) = frame_of(&e["frame"]) else { continue };
+        let off = if e["enabled"] == false { " (disabled)" } else { "" };
+        out.push_str(&format!("{} {} \"{}\"{off} at {x:.0},{y:.0} size {w:.0}x{h:.0}\n", e["id"], e["role"].as_str().unwrap_or("text"), e["label"].as_str().unwrap_or_default()));
+    }
+    if v["cut"] == true {
+        out.push_str("(more not listed)\n");
+    }
+    out
 }
 
 /// Read a word in the background, so the first [`screen`] after an install
@@ -263,6 +344,18 @@ mod tests {
         assert!(d["window"].is_null());
         assert!(d["note"].as_str().unwrap().contains("Accessibility"));
         assert!(d["page"]["note"].as_str().unwrap().contains("Automation"));
+    }
+
+    #[test]
+    fn elements_read_as_lines_and_are_remembered() {
+        let v = json!({"app": "Safari", "window": "Settings", "elements": [
+            {"id": 1, "role": "button", "label": "Save", "frame": [10, 20, 60, 24]},
+            {"id": 2, "role": "text field", "label": "", "frame": [10, 60, 200, 22], "enabled": false},
+        ]});
+        let text = describe_elements(&v);
+        assert!(text.contains("1 button \"Save\" at 10,20 size 60x24"));
+        assert!(text.contains("2 text field \"\" (disabled)"));
+        assert_eq!(frame_of(&json!([1, 2, 0, 4])), None);
     }
 
     #[test]

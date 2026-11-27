@@ -55,12 +55,12 @@ fn open(key: &str, path: &str, body: Option<&Value>) -> Result<ureq::http::Respo
     let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()).map(Duration::from_secs_f64);
     let body = response.body_mut().with_config().limit(1024 * 1024).read_to_vec().map_err(network)?;
     let (code, message) = error_detail(&body);
-    Err(match (status, code.as_deref()) {
+    Err(super::reported(match (status, code.as_deref()) {
         (_, Some("quota_exceeded")) => CloudError::RateLimited { provider, retry_after: Some(QUOTA_WAIT), per_day: true },
         (429, _) => CloudError::RateLimited { provider, retry_after, per_day: false },
         (401 | 403, None | Some("invalid_api_key")) => CloudError::BadKey { provider },
         _ => CloudError::Status { provider, status, message },
-    })
+    }))
 }
 
 /// ElevenLabs' code and message from an error's body: `{"detail": {"status",

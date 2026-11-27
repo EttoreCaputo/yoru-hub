@@ -57,16 +57,23 @@ pub(super) fn open(client: &Client, sent: Result<ureq::http::Response<ureq::Body
     let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()).map(Duration::from_secs_f64);
     let body = response.body_mut().with_config().limit(1024 * 1024).read_to_vec().map_err(|e| CloudError::Network { provider, why: e.to_string() })?;
     let message = error_message(&body);
-    match status {
-        401 | 403 => Err(CloudError::BadKey { provider }),
+    let code = error_of(&body).and_then(|e| e["code"].as_str().map(str::to_string)).unwrap_or_default();
+    Err(super::reported(match status {
+        401 | 403 => CloudError::BadKey { provider },
         // Google answers a wrong key with a 400.
-        400 if message.contains("API key not valid") || message.contains("API_KEY_INVALID") => Err(CloudError::BadKey { provider }),
+        400 if message.contains("API key not valid") || message.contains("API_KEY_INVALID") => CloudError::BadKey { provider },
+        // OpenAI's account without credit answers 429 too, but no wait helps.
+        402 => CloudError::OutOfCredit { provider, message },
+        429 if code == "insufficient_quota" => CloudError::OutOfCredit { provider, message },
+        // Groq: "Request too large for model … on tokens per minute (TPM): Limit 6000, Requested 9120".
+        413 => CloudError::TooLarge { provider, message },
+        _ if message.contains("Request too large") => CloudError::TooLarge { provider, message },
         429 => {
             let (wait, per_day) = google_limit(&body).unwrap_or_else(|| limit_of(&message));
-            Err(CloudError::RateLimited { provider, retry_after: retry_after.or(wait), per_day })
+            CloudError::RateLimited { provider, retry_after: retry_after.or(wait), per_day }
         }
-        _ => Err(CloudError::Status { provider, status, message }),
-    }
+        _ => CloudError::Status { provider, status, message },
+    }))
 }
 
 /// The error of an answer: `{"error": …}`, or Google's `[{"error": …}]`.

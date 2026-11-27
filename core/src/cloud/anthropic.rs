@@ -188,7 +188,8 @@ fn post(key: &str, body: &Value) -> Result<ureq::http::Response<ureq::Body>, Clo
                 thread::sleep(wait.min(Duration::from_secs(30)));
                 attempt += 1;
             }
-            reply => return reply,
+            // Told once tries are over: a limit a retry got past isn't one.
+            reply => return reply.map_err(super::reported),
         }
     }
 }
@@ -244,11 +245,15 @@ fn open(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<u
     }
     let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok()).map(Duration::from_secs_f64);
     let body = response.body_mut().with_config().limit(1024 * 1024).read_to_vec().map_err(|e| CloudError::Network { provider, why: e.to_string() })?;
-    match status {
-        401 | 403 => Err(CloudError::BadKey { provider }),
-        429 => Err(CloudError::RateLimited { provider, retry_after, per_day: false }),
-        _ => Err(CloudError::Status { provider, status, message: error_message(&body) }),
-    }
+    let message = error_message(&body);
+    Err(match status {
+        401 | 403 => CloudError::BadKey { provider },
+        // "Your credit balance is too low to access the Anthropic API."
+        400 if message.contains("credit balance") => CloudError::OutOfCredit { provider, message },
+        413 => CloudError::TooLarge { provider, message },
+        429 => CloudError::RateLimited { provider, retry_after, per_day: false },
+        _ => CloudError::Status { provider, status, message },
+    })
 }
 
 /// `{"type": "error", "error": {"type", "message"}}`, or the start of whatever it is.

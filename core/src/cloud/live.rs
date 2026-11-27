@@ -189,6 +189,9 @@ pub struct Session {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     /// Google said it will close soon (`goAway`): open another next time.
     going: bool,
+    /// Set up: a limit closing it now is told to the user (one during the
+    /// setup may be the first of [`MODELS`] only, the next one answering).
+    ready: bool,
 }
 
 impl Session {
@@ -198,7 +201,11 @@ impl Session {
     pub fn open_any(key: &str, setup: &Setup) -> Result<(Self, String), String> {
         let chosen = chosen();
         if !chosen.is_empty() {
-            return Self::open(key, &Setup { model: chosen.clone(), ..setup.clone() }).map(|session| (session, chosen));
+            return Self::open(key, &Setup { model: chosen.clone(), ..setup.clone() }).map(|session| (session, chosen)).inspect_err(|e| {
+                if is_limit(e) {
+                    report_limit();
+                }
+            });
         }
         let mut last = None;
         for &model in MODELS {
@@ -217,6 +224,7 @@ impl Session {
                 Err(e) => return Err(e),
             }
         }
+        report_limit();
         Err(last.unwrap_or_else(|| "Gemini Live's free limits were all reached; they come back within the hour".into()))
     }
 
@@ -240,12 +248,13 @@ impl Session {
             }
             e => format!("could not reach Gemini Live: {e}"),
         })?;
-        let mut session = Self { socket, going: false };
+        let mut session = Self { socket, going: false, ready: false };
         session.set_timeout(READ_TIMEOUT);
         session.send(setup)?;
         loop {
             let message = session.receive()?;
             if message.get("setupComplete").is_some() {
+                session.ready = true;
                 return Ok(session);
             }
         }
@@ -362,7 +371,11 @@ impl Session {
                 Message::Binary(b) => b.to_vec(),
                 Message::Close(frame) => {
                     self.going = true;
-                    return Err(closed(frame.as_ref().map(|f| f.reason.as_str()).unwrap_or_default()));
+                    let error = closed(frame.as_ref().map(|f| f.reason.as_str()).unwrap_or_default());
+                    if self.ready && is_limit(&error) {
+                        report_limit();
+                    }
+                    return Err(error);
                 }
                 _ => continue,
             };
@@ -390,6 +403,11 @@ fn closed(reason: &str) -> String {
     } else {
         format!("Gemini Live closed the session: {reason}")
     }
+}
+
+/// Tell the user Google's limit was reached (`cloud::on_limit`).
+fn report_limit() {
+    super::reported(super::CloudError::RateLimited { provider: "Google", retry_after: None, per_day: false });
 }
 
 /// The error is a quota Google refused.

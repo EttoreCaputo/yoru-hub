@@ -58,10 +58,11 @@ private func browserPage(_ bundle: String) -> [String: Any]? {
     }
 }
 
-/// `yoru-audio context`: the app in front, its window's title, the text
+/// `yoru-audio context`: the app the user works in (the one in front, or
+/// the one under Yoru's window when they typed to it), its window's title, the text
 /// selected in it and the browser's page, as far as Yoru is allowed.
 func macContext() {
-    guard let app = NSWorkspace.shared.frontmostApplication else {
+    guard let app = workingApp() else {
         emit(["error": "no app in front"])
         return
     }
@@ -111,17 +112,6 @@ func spotifyTrack() {
     }
 }
 
-/// The front window of the app in front, as the window server orders them.
-private func frontWindow(_ content: SCShareableContent, pid: pid_t) -> SCWindow? {
-    let ordered = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
-    let ids = ordered.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }
-        .compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
-    for id in ids {
-        if let window = content.windows.first(where: { $0.windowID == id }) { return window }
-    }
-    return nil
-}
-
 /// The text in an image, on the device, top to bottom.
 private func recognizeText(_ image: CGImage) throws -> String {
     let request = VNRecognizeTextRequest()
@@ -150,12 +140,12 @@ func screenText(whole: Bool) async throws {
         return
     }
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-    let app = NSWorkspace.shared.frontmostApplication
+    let app = workingApp()
     let config = SCStreamConfiguration()
     config.showsCursor = false
     let filter: SCContentFilter
     var out: [String: Any] = ["app": app?.localizedName ?? ""]
-    if !whole, let app, let window = frontWindow(content, pid: app.processIdentifier) {
+    if !whole, let app, let window = frontWindowOf(content, pid: app.processIdentifier) {
         filter = SCContentFilter(desktopIndependentWindow: window)
         out["window"] = window.title ?? ""
     } else {

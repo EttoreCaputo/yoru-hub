@@ -59,6 +59,7 @@ pub mod title;
 pub mod watchers;
 mod written_calls;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -387,6 +388,8 @@ pub struct Assistant {
     /// The language every reply is in (`it`, `en`), the one picked in the
     /// app; `None` follows the user's.
     language: Mutex<Option<String>>,
+    /// When each plan limit was last put in the inbox ([`Assistant::tell_limits`]).
+    limits_told: Mutex<BTreeMap<String, Instant>>,
     /// The voice acts out audio tags ([`crate::tts::AUDIO_TAGS`]): the
     /// prompt teaches them ([`audio_tags_rule`]).
     audio_tags: AtomicBool,
@@ -444,6 +447,7 @@ impl Assistant {
             app_changes: Mutex::default(),
             quiet_until: Mutex::default(),
             language: Mutex::default(),
+            limits_told: Mutex::default(),
             audio_tags: AtomicBool::new(false),
             heard: Mutex::default(),
             speaking: Mutex::default(),
@@ -549,6 +553,29 @@ impl Assistant {
     pub fn is_ready(&self) -> bool {
         let settings = self.settings();
         settings.brain().is_some_and(|b| b.has_key() && !settings.model_of(b).is_empty())
+    }
+
+    /// Put in the inbox why a provider refused a request for the plan's
+    /// limits, whatever asked it (the brain, speech, memory, meetings):
+    /// once per provider and kind in [`LIMIT_TOLD_AGAIN`].
+    pub fn tell_limits(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        cloud::on_limit(Arc::new(move |e: &CloudError| {
+            let Some(me) = me.upgrade() else { return };
+            let Some((provider, kind)) = e.plan_limit() else { return };
+            let key = format!("{provider}/{kind}");
+            {
+                let mut told = me.limits_told.lock().unwrap();
+                if told.get(&key).is_some_and(|at: &Instant| at.elapsed() < LIMIT_TOLD_AGAIN) {
+                    return;
+                }
+                told.insert(key, Instant::now());
+            }
+            let language = me.language.lock().unwrap().clone().unwrap_or_else(|| crate::intents::system_language().into());
+            let Some(why) = e.plan_reason(&language) else { return };
+            let title = if language == "it" { format!("{provider}: limite del piano raggiunto") } else { format!("{provider}: the plan's limit was reached") };
+            me.inbox.post("Yoru", &title, &why, Urgency::Normal, None, Some("plan-limit".into()));
+        }));
     }
 
     /// The limit the brain is waiting out (Groq's free plan), if it is.
@@ -1101,7 +1128,7 @@ impl Assistant {
             if let Some(id) = &search {
                 self.errand(id, "Web", if response.is_ok() { "done" } else { "failed" }, "search");
             }
-            let response = response.map_err(|e| e.to_string())?;
+            let response = response.map_err(|e| compat::brain_error(&e))?;
             if let Some(m) = response["model"].as_str() {
                 model = m.to_string();
             }
@@ -1315,6 +1342,9 @@ impl Assistant {
         }
     }
 }
+
+/// A plan limit already in the inbox isn't put there again before this.
+const LIMIT_TOLD_AGAIN: Duration = Duration::from_secs(15 * 60);
 
 const NO_BRAIN: &str = "Yoru has no brain yet: add a Groq or Google key (free), an OpenAI or Anthropic key, or pick an Ollama model in Settings";
 

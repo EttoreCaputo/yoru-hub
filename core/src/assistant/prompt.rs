@@ -5,6 +5,11 @@
 //! the notch) and the channel (voice or text) come per request in the
 //! context line, so the prompt stays the same and is cached.
 
+/// Guiding the user on the Mac's screen (mac_tools).
+const GUIDE: &str = "\n- When the user asks for help with something on their Mac (how to do it, where to click, an error on screen), guide them a step \
+at a time: look at the window (mac_look), draw a box round the one place to click or type (mac_point, with a short label in their language), \
+and say in a sentence what to do there; when they say it's done, look again for the next step. You only show: the user clicks and types.";
+
 /// How a brain reaches what isn't loaded and the web: the one part of the
 /// prompt that depends on the API.
 pub enum Reach<'a> {
@@ -22,6 +27,7 @@ pub enum Reach<'a> {
 /// The system prompt for Yoru named `name`, reaching tools as `reach` says.
 pub fn system(name: &str, reach: Reach) -> String {
     let live = matches!(reach, Reach::Live);
+    let guide = if crate::mac::available() { GUIDE } else { "" };
     format!(
         "You are the user's personal assistant. You live on their computer, and your body is a small round screen on their desk \
 where you appear as a matte sphere with two eyes and two floating hands, with a microphone and a speaker. \
@@ -44,7 +50,7 @@ saying when and where it was said. Don't answer from memory what the transcripts
 regularly (\"every Monday at 9 sum up my issues\", \"tomorrow at 6 pm check whether Marco answered\"), add it as a task, with the job \
 in their words. A reminder that only rings is a timer; a task is work you do. Your board's Tasks app shows them.
 - Some requests come with no one in the chat: a scheduled task, a watcher that found something. Do the job with your tools and \
-report with notify when the user should know.
+report with notify when the user should know.{guide}
 
 # Notifying
 notify puts a line in the user's inbox and on your board. Urgency: low (inbox only), normal (a banner), high (you knock on the glass: \

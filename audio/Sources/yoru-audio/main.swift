@@ -24,6 +24,9 @@
 //   yoru-audio context | spotify | screen [--whole] | warm-text
 //       What the user is doing on the Mac, when they ask Yoru: the app in
 //       front and its page, Spotify's track, the screen's text (Mac.swift).
+//   yoru-audio elements [--whole] | highlight --frame x,y,w,h [--label t] [--seconds n]
+//       What the user's window shows and where, and a box drawn round the
+//       place to click, for Yoru to guide them (Guide.swift).
 //   yoru-audio transcribe <file> --model <folder> [--language <code>] [--speakers <folder>]
 //       The file's words as segments (`done` with `segments`), each with
 //       its speaker when --speakers says where the diarization model is,
@@ -327,6 +330,26 @@ case "warm-text":
 case "screen":
     let whole = args.contains("--whole")
     run { try await screenText(whole: whole) }
+case "elements":
+    let whole = args.contains("--whole")
+    run { try await screenElements(whole: whole) }
+case "highlight":
+    var rest = args.dropFirst()
+    var frame: CGRect?
+    var label = ""
+    var seconds = 60.0
+    while let arg = rest.popFirst() {
+        switch arg {
+        case "--frame":
+            let n = value(&rest, for: arg).split(separator: ",").compactMap { Double($0) }
+            if n.count == 4 { frame = CGRect(x: n[0], y: n[1], width: n[2], height: n[3]) }
+        case "--label": label = value(&rest, for: arg)
+        case "--seconds": seconds = Double(value(&rest, for: arg)) ?? seconds
+        default: fail("highlight: unknown \(arg)")
+        }
+    }
+    guard let frame, frame.width > 0, frame.height > 0 else { fail("highlight: --frame x,y,w,h") }
+    highlight(frame: frame, label: label, seconds: seconds)
 case "record":
     let recording: Recording
     do {

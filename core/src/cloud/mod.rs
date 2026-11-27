@@ -560,6 +560,12 @@ pub enum CloudError {
     /// Too many requests (429): how long to wait, when it said, and whether
     /// what ran out is the day's allowance rather than the minute's.
     RateLimited { provider: &'static str, retry_after: Option<Duration>, per_day: bool },
+    /// The account has no credit or quota left (a paid plan's balance, a
+    /// free tier used up for good): waiting won't help, paying will.
+    OutOfCredit { provider: &'static str, message: String },
+    /// The request alone is bigger than the plan takes at once (Groq's free
+    /// tokens a minute): waiting won't help, a smaller request or a bigger plan will.
+    TooLarge { provider: &'static str, message: String },
     /// Any other error status, with the provider's message.
     Status { provider: &'static str, status: u16, message: String },
     /// It couldn't be reached.
@@ -580,6 +586,8 @@ impl fmt::Display for CloudError {
                     None => write!(f, "{provider}: {what} was reached"),
                 }
             }
+            CloudError::OutOfCredit { provider, message } => write!(f, "{provider}: the account has no credit or quota left ({message})"),
+            CloudError::TooLarge { provider, message } => write!(f, "{provider}: the request is bigger than the plan takes at once ({message})"),
             CloudError::Status { provider, status, message } => write!(f, "{provider}: {status} {message}"),
             CloudError::Network { provider, why } => write!(f, "{provider}: {why}"),
             CloudError::Invalid { provider, why } => write!(f, "{provider}: {why}"),
@@ -592,8 +600,74 @@ impl std::error::Error for CloudError {}
 impl CloudError {
     /// The provider's limits were hit: a local model should answer instead.
     pub fn is_limit(&self) -> bool {
-        matches!(self, CloudError::RateLimited { .. })
+        matches!(self, CloudError::RateLimited { .. } | CloudError::OutOfCredit { .. })
     }
+
+    /// A plan's limit refused the request: the minute's, the day's, the
+    /// credit, or the request's size. The user is told why ([`on_limit`]).
+    pub fn is_plan_limit(&self) -> bool {
+        matches!(self, CloudError::RateLimited { .. } | CloudError::OutOfCredit { .. } | CloudError::TooLarge { .. })
+    }
+
+    /// The provider and which of its plan's limits: `minute`, `day`,
+    /// `credit` or `size`; `None` for other errors.
+    pub fn plan_limit(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            CloudError::RateLimited { provider, per_day: true, .. } => Some((provider, "day")),
+            CloudError::RateLimited { provider, .. } => Some((provider, "minute")),
+            CloudError::OutOfCredit { provider, .. } => Some((provider, "credit")),
+            CloudError::TooLarge { provider, .. } => Some((provider, "size")),
+            _ => None,
+        }
+    }
+
+    /// Why a plan's limit refused the request, for the person, in `language`
+    /// (`it`, else English); `None` for other errors.
+    pub fn plan_reason(&self, language: &str) -> Option<String> {
+        let it = language == "it";
+        let free = |p: &str| matches!(p, "Groq" | "Google");
+        Some(match self {
+            CloudError::RateLimited { provider, retry_after, per_day } => {
+                let when = retry_after.map(wait_text);
+                match (it, per_day, free(provider)) {
+                    (true, true, _) => format!("{provider} ha esaurito le richieste consentite oggi dal tuo piano{}. Per continuare scegli un altro cervello nelle Impostazioni, o passa a un piano a pagamento.", when.map(|w| format!(" (si riapre tra {w})")).unwrap_or_default()),
+                    (true, false, true) => format!("{provider} ha rifiutato la richiesta: il piano gratuito concede pochi token al minuto e sono finiti. Riprova tra {}; per richieste grandi (come leggere lo schermo) serve un piano a pagamento.", when.unwrap_or_else(|| "un minuto".into())),
+                    (true, false, false) => format!("{provider} ha rifiutato la richiesta: troppe richieste o token in poco tempo per il tuo piano. Riprova tra {}.", when.unwrap_or_else(|| "un minuto".into())),
+                    (false, true, _) => format!("{provider} used up what your plan allows today{}. To go on, pick another brain in Settings or move to a paid plan.", when.map(|w| format!(" (it opens again in {w})")).unwrap_or_default()),
+                    (false, false, true) => format!("{provider} refused the request: the free plan gives few tokens a minute and they ran out. Try again in {}; big requests (like reading the screen) need a paid plan.", when.unwrap_or_else(|| "a minute".into())),
+                    (false, false, false) => format!("{provider} refused the request: too many requests or tokens in a short time for your plan. Try again in {}.", when.unwrap_or_else(|| "a minute".into())),
+                }
+            }
+            CloudError::OutOfCredit { provider, .. } if it => format!("L'account {provider} ha finito il credito o la quota: aggiungi credito (o cambia piano) sul sito di {provider}, o scegli un altro cervello nelle Impostazioni."),
+            CloudError::OutOfCredit { provider, .. } => format!("The {provider} account has no credit or quota left: add credit (or change plan) on {provider}'s site, or pick another brain in Settings."),
+            CloudError::TooLarge { provider, .. } if it => format!("La richiesta è più grande di quanto il piano di {provider} accetti in una volta (succede col piano gratuito, ad esempio leggendo lo schermo o con una conversazione lunga). Apri una nuova conversazione, o passa a un piano a pagamento."),
+            CloudError::TooLarge { provider, .. } => format!("The request is bigger than {provider}'s plan takes at once (it happens on the free plan, for instance reading the screen or in a long conversation). Start a new conversation, or move to a paid plan."),
+            _ => return None,
+        })
+    }
+}
+
+type LimitListener = std::sync::Arc<dyn Fn(&CloudError) + Send + Sync>;
+static ON_LIMIT: Mutex<Option<LimitListener>> = Mutex::new(None);
+
+/// Tell `listener` of every plan limit a provider answers, whatever asked
+/// (the brain, speech, memory, meetings): the app tells the user why.
+pub fn on_limit(listener: LimitListener) {
+    *ON_LIMIT.lock().unwrap() = Some(listener);
+}
+
+/// `e`, after telling [`on_limit`]'s listener when it is a plan's limit.
+/// Called where a provider's answer becomes an error, so a limit Yoru
+/// remembers ([`Client::limit`]) isn't told twice.
+pub fn reported(e: CloudError) -> CloudError {
+    if e.is_plan_limit() {
+        crate::hostlog::line("cloud", &format!("plan limit: {e}"));
+        let listener = ON_LIMIT.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener(&e);
+        }
+    }
+    e
 }
 
 /// A wait for people: `40 s`, `12 min`, `3 h 5 min`.
@@ -884,6 +958,19 @@ mod tests {
         assert_eq!(wait_text(Duration::from_secs(3 * 3600 + 300)), "3 h 5 min");
         let e = CloudError::RateLimited { provider: "Groq", retry_after: Some(Duration::from_secs(90)), per_day: true };
         assert_eq!(e.to_string(), "Groq: the day's limit was reached, try again in 2 min");
+    }
+
+    #[test]
+    fn plan_limits_say_why() {
+        let minute = CloudError::RateLimited { provider: "Groq", retry_after: Some(Duration::from_secs(40)), per_day: false };
+        assert!(minute.plan_reason("it").unwrap().contains("piano gratuito"));
+        assert!(minute.plan_reason("en").unwrap().contains("40 s"));
+        let credit = CloudError::OutOfCredit { provider: "Anthropic", message: "credit balance is too low".into() };
+        assert!(credit.plan_reason("it").unwrap().contains("credito"));
+        assert!(credit.is_limit() && credit.is_plan_limit());
+        let big = CloudError::TooLarge { provider: "Groq", message: String::new() };
+        assert!(!big.is_limit() && big.is_plan_limit());
+        assert!(CloudError::BadKey { provider: "Groq" }.plan_reason("en").is_none());
     }
 
     #[test]

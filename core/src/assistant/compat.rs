@@ -20,9 +20,11 @@
 //!   Responses API, Gemini only through its own API's grounding, and Groq's
 //!   models that search (compound) aren't used:
 //!   without the Tavily connector the model is told it can't.
-//! - **Limits are said plainly.** A 429 on Groq or Google becomes "the free limit for
-//!   the day (or the minute) was reached, try again in…" ([`brain_error`]);
-//!   the model isn't asked again until then ([`cloud::Client::limit`]).
+//! - **Limits are said plainly.** A plan's limit (the minute's tokens, the
+//!   day's, the credit, a request too big for the free plan) becomes why and
+//!   what helps ([`brain_error`], [`CloudError::plan_reason`]), and the inbox
+//!   says it too ([`crate::cloud::on_limit`]); the model isn't asked again until it
+//!   may ([`Client::limit`]).
 
 use std::thread;
 use std::time::Instant;
@@ -32,7 +34,7 @@ use serde_json::{Value, json};
 use super::context;
 use super::written_calls;
 use super::{Action, Assistant, BOARD_ESSENTIALS, Brain, ExternalTool, Host, Reply, Settings, board_extras, own_tools, schema_or_empty, select, tool_json};
-use crate::cloud::{self, CloudError, Client};
+use crate::cloud::{CloudError, Client};
 use crate::models::Kind;
 use crate::stream::{Delta, OnDelta};
 use crate::timers::Timers;
@@ -100,19 +102,8 @@ fn follows_schema(brain: Brain, model: &str) -> bool {
 /// What the user reads when the brain failed.
 pub fn brain_error(e: &CloudError) -> String {
     match e {
-        CloudError::RateLimited { provider: "Groq", retry_after, per_day } => {
-            let when = retry_after.map(|d| format!(": try again in {}", cloud::wait_text(d))).unwrap_or_else(|| ": try again in a minute".into());
-            let what = if *per_day { "Groq's free limit for the day was reached" } else { "Groq's free limit for the minute was reached" };
-            let hint = if *per_day { " (or switch Yoru's brain in Settings)" } else { "" };
-            format!("{what}{when}{hint}")
-        }
-        CloudError::RateLimited { provider: "Google", retry_after, per_day } => {
-            let when = retry_after.map(|d| format!(": try again in {}", cloud::wait_text(d))).unwrap_or_else(|| ": try again in a minute".into());
-            let what = if *per_day { "Google's limit for the day was reached" } else { "Google's limit for the minute was reached" };
-            let hint = if *per_day { " (or switch Yoru's brain in Settings)" } else { "" };
-            format!("{what}{when}{hint}")
-        }
-        CloudError::Status { provider: "Groq", status: 413, .. } => "the request was too big for Groq's free plan: start a new conversation, or ask about one service at a time".into(),
+        // The plan's limits, whatever the provider: why, and what helps.
+        e if e.is_plan_limit() => e.plan_reason("en").unwrap_or_else(|| e.to_string()),
         CloudError::Network { provider: "Ollama", .. } => "Ollama doesn't answer: is it running on this computer?".into(),
         CloudError::Status { provider: "Ollama", status: 404, .. } => "Ollama doesn't have that model: pull it, or pick another in Settings".into(),
         CloudError::Status { provider: "Ollama", status: 400, message } if message.contains("does not support tools") => {
@@ -604,14 +595,14 @@ mod tests {
         // A model of its own, so the limit doesn't reach the other tests.
         a.set_settings(Settings { groq_model: "qwen/qwen3.8-27b".into(), ..groq_settings() }).unwrap();
         let e = a.respond("Che mail ho?", Some("it"), Channel::Text, &NoBoard).unwrap_err();
-        assert!(e.contains("limit for the day") && e.contains("13 min"), "{e}");
-        assert!(a.chat().last().unwrap().text.contains("limit for the day"));
+        assert!(e.contains("plan allows today") && e.contains("13 min"), "{e}");
+        assert!(a.chat().last().unwrap().text.contains("plan allows today"));
         let limit = a.limited().expect("remembered");
         assert!(super::super::limit_line(&limit, "it").starts_with("Ho finito i pensieri gratuiti di oggi. Riprova tra 13 minuti"));
         assert!(super::super::limit_line(&limit, "en").contains("13 minutes"));
         // Asked again at once: no request goes out (the server answers only one).
         let again = a.respond("E adesso?", Some("it"), Channel::Text, &NoBoard).unwrap_err();
-        assert!(again.contains("limit for the day"));
+        assert!(again.contains("plan allows today"));
         requests.recv().unwrap();
         assert!(requests.try_recv().is_err());
     }
@@ -785,8 +776,9 @@ mod tests {
     #[test]
     fn errors_read_well() {
         let minute = CloudError::RateLimited { provider: "Groq", retry_after: Some(std::time::Duration::from_secs(7)), per_day: false };
-        assert_eq!(brain_error(&minute), "Groq's free limit for the minute was reached: try again in 7 s");
-        assert!(brain_error(&CloudError::Status { provider: "Groq", status: 413, message: String::new() }).contains("too big"));
+        assert!(brain_error(&minute).contains("free plan gives few tokens a minute"));
+        assert!(brain_error(&minute).contains("7 s"));
+        assert!(brain_error(&CloudError::TooLarge { provider: "Groq", message: String::new() }).contains("bigger than"));
         assert!(brain_error(&CloudError::Network { provider: "Ollama", why: "refused".into() }).contains("running"));
         let names: Vec<&str> = models(Brain::Groq).into_iter().map(|(id, _)| id).collect();
         assert!(names.contains(&super::super::DEFAULT_GROQ_MODEL) && names.contains(&"qwen/qwen3.8-27b"));
