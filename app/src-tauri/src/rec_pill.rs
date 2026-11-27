@@ -9,8 +9,8 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "rec-pill";
 /// The window: the pill and room for its shadow, in points.
-const WIDTH: f64 = 200.0;
-const HEIGHT: f64 = 72.0;
+const WIDTH: f64 = 140.0;
+const HEIGHT: f64 = 52.0;
 
 /// A recording started: show the pill.
 pub fn show(app: &AppHandle) {

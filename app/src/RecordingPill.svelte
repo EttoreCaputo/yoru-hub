@@ -53,7 +53,7 @@
 <div class="pill" role="status" aria-label={t.pillRecording}>
   <span class="bars" aria-hidden="true">
     {#each SHAPE as k, i (i)}
-      <i style:height="{4 + 14 * k * Math.max(0.2, loud)}px"></i>
+      <i style:height="{3 + 9 * k * Math.max(0.2, loud)}px"></i>
     {/each}
   </span>
   <span class="time">{clock}</span>
@@ -77,13 +77,13 @@
     transform: translateX(-50%);
     display: flex;
     align-items: center;
-    gap: 14px;
-    height: 48px;
-    padding: 0 6px 0 18px;
+    gap: 9px;
+    height: 32px;
+    padding: 0 4px 0 12px;
     border-radius: 999px;
     background: rgba(30, 30, 32, 0.94);
     border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
     color: #fff;
     user-select: none;
     -webkit-user-select: none;
@@ -93,27 +93,27 @@
   .bars {
     display: flex;
     align-items: center;
-    gap: 3px;
-    height: 20px;
+    gap: 2px;
+    height: 13px;
   }
 
   .bars i {
-    width: 3px;
-    border-radius: 2px;
+    width: 2px;
+    border-radius: 1px;
     background: #4ade80;
     transition: height 0.2s ease-out;
   }
 
   .time {
-    font: 600 22px/1 -apple-system, "SF Pro Display", system-ui, sans-serif;
+    font: 600 15px/1 -apple-system, "SF Pro Display", system-ui, sans-serif;
     font-variant-numeric: tabular-nums;
-    min-width: 52px;
+    min-width: 36px;
     text-align: center;
   }
 
   .stop {
-    width: 38px;
-    height: 38px;
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
     border: 0;
     padding: 0;
@@ -133,9 +133,9 @@
   }
 
   .stop span {
-    width: 16px;
-    height: 16px;
-    border-radius: 4px;
+    width: 10px;
+    height: 10px;
+    border-radius: 2.5px;
     background: #ef4444;
   }
 </style>
