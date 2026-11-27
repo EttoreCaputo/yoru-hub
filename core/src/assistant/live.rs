@@ -14,14 +14,16 @@ use crate::cloud::live::Setup;
 impl Assistant {
     /// What a Live session for the board starts with: the prompt and the
     /// memory, Yoru's tools, the timers and the board's essentials.
-    /// The services' tools are left out: a session's tools are fixed when it
-    /// opens, and they are too many to send them all.
+    /// The services' tools are left out (the Mac's aside): a session's tools
+    /// are fixed when it opens, and they are too many to send them all.
     pub fn live_setup(&self, host: &dyn Host, voice: &str) -> Setup {
         let settings = self.settings();
         let board = host.board_tools();
         let mut tools = own_tools();
         tools.extend(Timers::tools().iter().map(tool_json));
         tools.extend(board.iter().filter(|t| BOARD_ESSENTIALS.contains(&t.name.as_str())).map(tool_json));
+        // Asked for by voice ("what song is this?"), and only three.
+        tools.extend(mac_tools::tools().iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema})));
         let mut system = format!("{}\n\n{}", prompt::system(&settings.name, prompt::Reach::Live), self.notes.prompt(false, 8000));
         // Live has no context line per request: where it is, said once.
         if host.in_notch() {

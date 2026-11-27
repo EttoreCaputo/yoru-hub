@@ -34,6 +34,7 @@
 //! or old conversation starts over instead of being trimmed.
 
 pub mod app_tools;
+pub mod mac_tools;
 pub mod history;
 pub mod notes;
 pub mod coding;
@@ -1135,7 +1136,7 @@ impl Assistant {
         if settings.web_search {
             tools.push(json!({"type": "web_search_20260209", "name": "web_search", "max_uses": 5}));
         }
-        let deferred: Vec<ExternalTool> = external.iter().cloned().chain(board_extras(board)).chain(app_tools::tools()).collect();
+        let deferred: Vec<ExternalTool> = external.iter().cloned().chain(board_extras(board)).chain(app_tools::tools()).chain(mac_tools::tools()).collect();
         if !deferred.is_empty() {
             // The services' tools and the board's settings load only when a request needs them.
             tools.push(json!({"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}));
@@ -1216,6 +1217,12 @@ impl Assistant {
             _ => {}
         }
         let language = self.reply_language(None).unwrap_or_else(|| crate::intents::system_language().into());
+        if let Some(result) = mac_tools::call(name, input) {
+            if result.is_ok() {
+                self.show_done(mac_tools::SERVICE, "fetch");
+            }
+            return result;
+        }
         if let Some(result) = app_tools::call(self, host, name, input) {
             if result.is_ok() {
                 self.show_done(app_tools::SERVICE, "note");

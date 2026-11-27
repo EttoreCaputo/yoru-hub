@@ -31,6 +31,7 @@ pub mod intent;
 pub mod intents;
 pub mod link;
 pub mod llm;
+pub mod mac;
 pub mod meetings;
 pub mod models;
 pub mod notch;

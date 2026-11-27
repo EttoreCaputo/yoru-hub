@@ -287,7 +287,7 @@ pub(super) fn run(a: &Assistant, brain: Brain, messages: &mut Vec<Value>, prompt
     let external_tools = a.external().map(|e| e.tools()).unwrap_or_default();
     let board_tools = host.board_tools();
     // What find_tools searches: the services' tools, the board's beyond its essentials, and the app's.
-    let findable: Vec<ExternalTool> = external_tools.iter().cloned().chain(board_extras(&board_tools)).chain(super::app_tools::tools()).collect();
+    let findable: Vec<ExternalTool> = external_tools.iter().cloned().chain(board_extras(&board_tools)).chain(super::app_tools::tools()).chain(super::mac_tools::tools()).collect();
     // A follow-up ("and reply to it") still has the tools the conversation used.
     let mut loaded: Vec<&ExternalTool> = used.iter().filter_map(|n| findable.iter().find(|t| &t.name == n)).collect();
     loaded.drain(..loaded.len().saturating_sub(budget.loaded));
@@ -507,6 +507,12 @@ mod tests {
     use crate::assistant::{Brain, Channel, ExternalTools, Settings};
     use std::sync::Arc;
 
+    /// The Mac's service, as the services' line ends with it (on a Mac only).
+    fn mac_services() -> String {
+        let n = super::super::mac_tools::tools().len();
+        if n == 0 { String::new() } else { format!(", Mac ({n} tools)") }
+    }
+
     /// The fake server's address for Groq, and its key, for this process.
     fn point_groq_at(url: &str) {
         // SAFETY: only the Groq tests read these variables, and they set the same ones.
@@ -575,7 +581,7 @@ mod tests {
         // The services are named; none of their tools is loaded yet.
         assert!(names.contains(&"notify") && names.contains(&"find_tools") && names.contains(&"load_tools"));
         assert!(!names.contains(&"gmail__send") && !names.contains(&"web_search"));
-        assert!(first["messages"][0]["content"].as_str().unwrap().contains(&format!("you can reach the user's services: Gmail (2 tools), Yoru ({} tools).", super::super::app_tools::tools().len())));
+        assert!(first["messages"][0]["content"].as_str().unwrap().contains(&format!("you can reach the user's services: Gmail (2 tools), Yoru ({} tools){}.", super::super::app_tools::tools().len(), mac_services())));
         // The second carries the calls back without the reasoning, then the results.
         let second = requests.recv().unwrap();
         let back = &second["messages"][2];
@@ -721,7 +727,7 @@ mod tests {
         let first = requests.recv().unwrap();
         assert!(names(&first).contains(&"react".to_string()) && names(&first).contains(&"get_state".to_string()));
         assert!(!names(&first).contains(&"set_volume".to_string()) && names(&first).contains(&"find_tools".to_string()));
-        assert!(first["messages"][0]["content"].as_str().unwrap().contains(&format!("you can reach the user's services: Yoru's board (1 tool), Yoru ({} tools).", super::super::app_tools::tools().len())));
+        assert!(first["messages"][0]["content"].as_str().unwrap().contains(&format!("you can reach the user's services: Yoru's board (1 tool), Yoru ({} tools){}.", super::super::app_tools::tools().len(), mac_services())));
         assert!(names(&requests.recv().unwrap()).contains(&"set_volume".to_string()));
     }
 

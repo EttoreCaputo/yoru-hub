@@ -21,6 +21,9 @@
 //   yoru-audio talk
 //       The Mac as Yoru's microphone and speaker, for the Yoru in the
 //       notch: commands on stdin, audio on stdout (Talk.swift).
+//   yoru-audio context | spotify | screen [--whole] | warm-text
+//       What the user is doing on the Mac, when they ask Yoru: the app in
+//       front and its page, Spotify's track, the screen's text (Mac.swift).
 //   yoru-audio transcribe <file> --model <folder> [--language <code>] [--speakers <folder>]
 //       The file's words as segments (`done` with `segments`), each with
 //       its speaker when --speakers says where the diarization model is,
@@ -315,6 +318,15 @@ case "talk":
     talk()
 case "microphone":
     microphone(ask: args.contains("--ask"))
+case "context":
+    macContext()
+case "spotify":
+    spotifyTrack()
+case "warm-text":
+    warmText()
+case "screen":
+    let whole = args.contains("--whole")
+    run { try await screenText(whole: whole) }
 case "record":
     let recording: Recording
     do {
@@ -345,5 +357,5 @@ case "record":
     keep = timer
     dispatchMain()
 default:
-    fail("usage: yoru-audio sources | record <folder> [--system | --app <bundle id>] [--mic <uid|default>]... | finalize <folder> | import <file> <folder> | model <folder> [--download] | transcribe <file> --model <folder> [--language <code>] [--speakers <folder>] | voiceprint --model <folder> | talk")
+    fail("usage: yoru-audio sources | record <folder> [--system | --app <bundle id>] [--mic <uid|default>]... | finalize <folder> | import <file> <folder> | model <folder> [--download] | transcribe <file> --model <folder> [--language <code>] [--speakers <folder>] | voiceprint --model <folder> | talk | context | spotify | screen [--whole] | warm-text")
 }

@@ -166,7 +166,7 @@ pub enum Event {
     Todos,
 }
 
-fn helper() -> io::Result<PathBuf> {
+pub(crate) fn helper() -> io::Result<PathBuf> {
     crate::sidecar::find_program("yoru-audio", "YORU_AUDIO")
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "yoru-audio isn't installed with the app"))
 }

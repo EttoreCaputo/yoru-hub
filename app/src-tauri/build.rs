@@ -26,8 +26,8 @@ fn check_firmware() {
     }
 }
 
-/// `yoru-audio`, the Swift helper that records meetings (`audio/`), into
-/// `binaries/` where `externalBin` wants it. Built here rather than by
+/// `yoru-audio`, the Swift helper that records meetings (`audio/`), and
+/// `yoru-nowplaying`, into `binaries/` where `externalBin` wants them. Built here rather than by
 /// `tools/build_sidecars.sh` because every build needs it: tauri-build
 /// refuses an `externalBin` that isn't there, even for `cargo check`.
 fn build_audio_helper() {
@@ -62,7 +62,20 @@ fn build_audio_helper() {
     let dest = manifest.join("binaries");
     fs::create_dir_all(&dest).unwrap();
     fs::copy(&bin, dest.join(format!("yoru-audio-{target}"))).unwrap_or_else(|e| panic!("yoru-audio: copying {}: {e}", bin.display()));
+    copy_now_playing(&swift, &dest, &target);
     link_sync_engine(&swift);
+}
+
+/// `yoru-nowplaying`, the library /usr/bin/perl loads to read what the Mac
+/// plays (core/src/mac.rs), shipped like a sidecar: Tauri puts it next to
+/// the app and signs it.
+fn copy_now_playing(swift: &dyn Fn(&[&str]) -> std::process::Output, dest: &Path, target: &str) {
+    let built = swift(&["--product", "YoruNowPlaying"]);
+    if !built.status.success() {
+        panic!("YoruNowPlaying: swift build failed\n{}{}", String::from_utf8_lossy(&built.stdout), String::from_utf8_lossy(&built.stderr));
+    }
+    let lib = PathBuf::from(String::from_utf8_lossy(&swift(&["--show-bin-path"]).stdout).trim()).join("libYoruNowPlaying.dylib");
+    fs::copy(&lib, dest.join(format!("yoru-nowplaying-{target}"))).unwrap_or_else(|e| panic!("YoruNowPlaying: copying {}: {e}", lib.display()));
 }
 
 /// YoruSync, the iCloud engine (docs/icloud.md), from the same package: a

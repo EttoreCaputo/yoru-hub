@@ -2080,6 +2080,8 @@ pub fn run() {
             // We hold the single instance now; older copies must let go of the port.
             instances::stop_strays();
             check_hardware();
+            // The first screen read of a new build waits a minute for Vision's model.
+            yoru_core::mac::warm();
             if let Some(me) = instances::SelfBinary::capture(app.handle()) {
                 app.manage(me);
             }
