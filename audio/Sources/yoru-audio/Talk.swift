@@ -14,6 +14,8 @@
 // 16 kHz mono 16-bit PCM (base64) while the microphone is on, `played`
 // for a mark, `error` (`fatal` when the engine wouldn't start). Closing
 // stdin ends it, after starting again the music it paused (Media.swift).
+// Speech queued when the engine stops on its own (a device change) is
+// queued again once it runs, so a reply is never lost to it.
 
 import AVFoundation
 import Foundation
@@ -39,6 +41,22 @@ final class Talk {
     /// Where commands run; the engine's notifications are sent here too.
     private let queue: DispatchQueue
     private var watching = false
+    /// Speech queued and not heard yet, in order, with the marks among it:
+    /// when the engine stops on its own (its device changed, often right
+    /// after starting), the player drops what it had, so it is queued again.
+    /// Touched only on `queue`.
+    private var queued: [Queued] = []
+    private var nextQueued = 0
+    /// Bumped when the player is stopped: what it reports of the buffers
+    /// it had before then is ignored.
+    private var generation = 0
+
+    private struct Queued {
+        let id: Int
+        let buffer: AVAudioPCMBuffer
+        /// A `mark`: `played` with this id once heard.
+        let mark: Int?
+    }
 
     init(queue: DispatchQueue) {
         self.queue = queue
@@ -63,10 +81,10 @@ final class Talk {
                 return
             }
             marker.frameLength = 1
-            player.scheduleBuffer(marker, completionCallbackType: .dataPlayedBack) { _ in emit(["event": "played", "id": id]) }
+            enqueue(marker, mark: id)
         case "flush":
             guard running else { return }
-            player.stop()
+            drop()
             player.play()
         default:
             emit(["event": "error", "message": "talk: unknown command"])
@@ -145,11 +163,46 @@ final class Talk {
     /// The engine stopped itself (its device changed): on again, as it was.
     private func restart() {
         guard running, !engine.isRunning else { return }
+        let unheard = queued
+        drop()
         do {
             try connect()
         } catch {
             emit(["event": "error", "message": "the microphone stopped: \(error.localizedDescription)"])
+            return
         }
+        // What wasn't heard yet is said now (the buffer cut off, from its start).
+        for q in unheard { schedule(q) }
+    }
+
+    /// Queue `buffer` to play; with `mark`, a `played` once it's heard.
+    private func enqueue(_ buffer: AVAudioPCMBuffer, mark: Int? = nil) {
+        let q = Queued(id: nextQueued, buffer: buffer, mark: mark)
+        nextQueued &+= 1
+        schedule(q)
+    }
+
+    private func schedule(_ q: Queued) {
+        queued.append(q)
+        let generation = self.generation
+        player.scheduleBuffer(q.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { self.playedBack(q, generation) }
+        }
+    }
+
+    /// The player played `q` (or dropped it, if stopped since `generation`).
+    private func playedBack(_ q: Queued, _ generation: Int) {
+        guard generation == self.generation, let i = queued.firstIndex(where: { $0.id == q.id }) else { return }
+        queued.remove(at: i)
+        if let mark = q.mark { emit(["event": "played", "id": mark]) }
+    }
+
+    /// The player stopped and everything queued forgotten.
+    private func drop() {
+        generation &+= 1
+        queued.removeAll()
+        player.stop()
     }
 
     /// Engine off and the paused media playing again: the helper ends.
@@ -163,7 +216,7 @@ final class Talk {
 
     private func stop() {
         guard running else { return }
-        player.stop()
+        drop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
@@ -215,7 +268,7 @@ final class Talk {
             for i in 0 ..< count { out[0][i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         }
         buffer.frameLength = AVAudioFrameCount(count)
-        player.scheduleBuffer(buffer)
+        enqueue(buffer)
     }
 }
 

@@ -137,11 +137,7 @@ pub fn pointer_on() {
 /// hearing or talking.
 pub fn release() {
     if let Some(board) = board() {
-        let busy = {
-            let state = board.state.lock().unwrap();
-            state.utterance.is_some() || state.playing.is_some()
-        };
-        if !busy {
+        if !board.state.lock().unwrap().busy() {
             board.audio_off(false);
         }
     }
@@ -210,6 +206,15 @@ struct State {
     /// Stopped while thinking or talking: whatever the host still says of
     /// that answer is dropped, until it says the turn is over (`idle`).
     hushed: bool,
+}
+
+impl State {
+    /// Hearing, talking, or the host still working on an answer: the
+    /// helper stays. A slow answer used to come back to a helper started
+    /// again, whose engine stopped on its own as it started, and wasn't heard.
+    fn busy(&self) -> bool {
+        self.utterance.is_some() || self.playing.is_some() || matches!(self.voice.as_str(), "thinking" | "speaking")
+    }
 }
 
 /// `yoru-audio talk` and its commands.
@@ -667,7 +672,7 @@ impl Board {
     fn tick(&self) {
         let idle = {
             let state = self.state.lock().unwrap();
-            state.utterance.is_none() && state.playing.is_none() && state.used.is_some_and(|t| t.elapsed() > ENGINE_IDLE)
+            !state.busy() && state.used.is_some_and(|t| t.elapsed() > ENGINE_IDLE)
         };
         if idle {
             self.audio_off(false);

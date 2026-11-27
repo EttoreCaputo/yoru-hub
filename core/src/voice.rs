@@ -1464,8 +1464,10 @@ const PLAY_LEAD: Duration = Duration::from_millis(500);
 /// Sound the board has left when silence goes out to fill a wait: the
 /// board ends a stream that goes dry for 1.5 s (`STARVED_MS`).
 const KEEP_FED: Duration = Duration::from_millis(150);
-/// Past the end of the audio, how long to wait for `playback_end`.
-const PLAY_GRACE: Duration = Duration::from_secs(3);
+/// Past the end of the audio, how long to wait for `playback_end`: the
+/// Mac's helper says it late when its engine stopped and played the rest
+/// again (a device change), and a reply late is still a reply.
+const PLAY_GRACE: Duration = Duration::from_secs(10);
 
 /// How a reply went out.
 #[derive(Debug, Clone, PartialEq, Serialize)]
