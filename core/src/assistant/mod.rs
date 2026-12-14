@@ -34,6 +34,7 @@
 //! or old conversation starts over instead of being trimmed.
 
 pub mod app_tools;
+pub mod backup;
 pub mod mac_tools;
 pub mod history;
 pub mod notes;

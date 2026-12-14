@@ -29,6 +29,7 @@
 //! [`Hub`], which lives as long as the app, across bridge restarts.
 
 mod assistant;
+mod backup;
 mod folders;
 #[cfg(target_os = "macos")]
 mod icloud;
@@ -2233,6 +2234,8 @@ pub fn run() {
             icloud_status,
             set_icloud,
             set_icloud_audio,
+            backup::data_export,
+            backup::data_import,
             show_app,
             status, list_ports, set_port, set_transport, boards, show_board, set_primary, rename_board,
             wifi_info, wifi_scan, wifi_setup, wifi_enable, wifi_forget, wifi_pair,

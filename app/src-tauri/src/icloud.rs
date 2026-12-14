@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn yoru_sync_fetch();
     fn yoru_sync_account();
     fn yoru_sync_entitled() -> bool;
+    fn yoru_sync_production() -> bool;
 }
 
 /// A record as the engine takes it: the fields as one JSON string.
@@ -71,6 +72,9 @@ pub struct Status {
     pub running: bool,
     /// The build carries the iCloud entitlement (a signed build with the profile).
     pub entitled: bool,
+    /// CloudKit's `production` (the public build) or `development` (a build
+    /// with the development profile): two separate databases.
+    pub environment: String,
     /// `available`, `none`, `restricted`, `unavailable`, `out`, `switched`…
     pub account: String,
     /// Unix ms of the last records sent and received.
@@ -117,6 +121,17 @@ pub fn entitled() -> bool {
     cfg!(target_os = "macos") && unsafe { yoru_sync_entitled() }
 }
 
+/// The CloudKit environment of this build.
+fn environment() -> &'static str {
+    if unsafe { yoru_sync_production() } { "production" } else { "development" }
+}
+
+/// This Mac's stores as sync uses them, when it runs: an import goes
+/// through them, so their ledgers stay one.
+pub fn stores() -> Option<Vec<Arc<dyn Store>>> {
+    SYNC.get().map(|s| s.stores.clone())
+}
+
 /// The status, for the Settings page.
 pub fn status() -> Status {
     match SYNC.get() {
@@ -126,7 +141,7 @@ pub fn status() -> Status {
             st.is_doer = yoru_core::doer::is_doer();
             st
         }
-        None => Status { entitled: entitled(), ..Default::default() },
+        None => Status { entitled: entitled(), environment: if entitled() { environment().into() } else { String::new() }, ..Default::default() },
     }
 }
 
@@ -142,13 +157,14 @@ pub fn start(app: &AppHandle) {
     let device = yoru_core::sync::device(Some(&dir));
     let doer = yoru_core::doer::doer(|| device.clone());
     stores.push(doer.clone());
-    let status = Status { running: true, entitled: true, device, ..Default::default() };
+    let status = Status { running: true, entitled: true, environment: environment().into(), device, ..Default::default() };
     if SYNC.set(Sync { stores, doer: doer.clone(), app: app.clone(), status: Mutex::new(status) }).is_err() {
         return;
     }
     doer.set_active(!PAUSED.load(Ordering::SeqCst));
     let sync_dir = dir.join("sync");
     let _ = std::fs::create_dir_all(&sync_dir);
+    moved_environment(&sync_dir, &SYNC.get().unwrap().stores);
     let (Ok(path), Ok(zones)) = (CString::new(sync_dir.to_string_lossy().as_bytes()), CString::new(yoru_core::assistant::synced::ZONES.join(","))) else { return };
     unsafe {
         yoru_sync_start(path.as_ptr(), zones.as_ptr(), on_event);
@@ -157,6 +173,26 @@ pub fn start(app: &AppHandle) {
     }
     std::thread::Builder::new().name("icloud".into()).spawn(run).ok();
     log(&format!("started ({})", Path::new(&sync_dir).display()));
+}
+
+/// A build that talks to the other CloudKit environment (the public build
+/// after a development one, or back) finds a database that has none of
+/// this Mac's records: what the engine knew of the old one goes, and every
+/// store sends everything again. Before the engine starts.
+fn moved_environment(sync_dir: &Path, stores: &[Arc<dyn Store>]) {
+    let file = sync_dir.join("environment");
+    let now = environment();
+    let was = std::fs::read_to_string(&file).map(|s| s.trim().to_string()).ok();
+    if was.as_deref().is_some_and(|was| was != now) {
+        for name in ["cloudkit-state.json", "cloudkit-records.plist"] {
+            let _ = std::fs::remove_file(sync_dir.join(name));
+        }
+        for store in stores {
+            store.requeue();
+        }
+        log(&format!("moved from CloudKit's {} environment to {now}: sending everything again", was.unwrap_or_default()));
+    }
+    let _ = std::fs::write(&file, now);
 }
 
 /// The user is at this Mac: with no board anywhere, it becomes the doer.

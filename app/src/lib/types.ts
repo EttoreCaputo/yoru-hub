@@ -418,6 +418,7 @@ export type BridgeEvent = { kind: string; target?: string | null; board?: string
 export type ICloudStatus = {
   running: boolean;
   entitled: boolean;
+  environment: string;
   account: string;
   last_sent: number;
   last_fetched: number;
@@ -431,6 +432,8 @@ export type ICloudStatus = {
 };
 /** `icloud_status`: whether sync is on here, meetings with audio, and the engine. */
 export type ICloud = { on: boolean; audio: boolean; status: Partial<ICloudStatus> };
+/** `data_import`: what an export merged into this Mac added, by kind. */
+export type Imported = { added: Record<string, number>; kept: number; notes: number; notes_kept: number; shots: number };
 
 /** The Pocket recorder's settings (`pocket_settings`). */
 export type PocketSettings = { enabled: boolean; auto_sync: boolean; delete_after_sync: boolean; set_clock: boolean; wifi: boolean };

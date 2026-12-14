@@ -69,6 +69,12 @@ impl Store for MemoryStore {
     fn apply(&self, records: &[Record]) -> usize {
         self.0.memory.apply(records)
     }
+    fn requeue(&self) {
+        self.0.memory.requeue()
+    }
+    fn missing(&self, records: &[Record]) -> Vec<Record> {
+        self.0.memory.missing(records)
+    }
 }
 
 /// `assistant.json`, one record per setting: two Macs changing two

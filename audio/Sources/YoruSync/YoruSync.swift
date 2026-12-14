@@ -20,6 +20,18 @@ private let inlineLimit = 700_000
 /// A record that failed is not sent again for this long, unless it changes.
 private let failedPause: TimeInterval = 300
 
+/// Failures that a later try usually gets past (the network, iCloud busy):
+/// told only when the next try fails too, so a blip never shows as an error.
+private let passing: Set<CKError.Code> = [
+    .networkUnavailable, .networkFailure, .serviceUnavailable, .requestRateLimited,
+    .zoneBusy, .operationCancelled,
+]
+
+func isPassing(_ error: Error) -> Bool {
+    guard let e = error as? CKError else { return false }
+    return passing.contains(e.code)
+}
+
 struct Wire: Codable {
     var zone: String
     var kind: String
@@ -39,6 +51,11 @@ final class Engine: CKSyncEngineDelegate, @unchecked Sendable {
     var pending: [CKRecord.ID: Wire] = [:]
     /// What failed and when, so it isn't sent again at once.
     var failed: [CKRecord.ID: (changed: Int64, at: Date)] = [:]
+    /// Records whose last try failed in a passing way, and the fetches and
+    /// sends that did: the next failure is told, a success forgets them.
+    var stumbled: Set<CKRecord.ID> = []
+    var stumbledFetch = false
+    var stumbledSend = false
     /// The server's system fields of each record (its change tag), so a save
     /// replaces the record instead of clashing with it.
     var systemFields: [String: Data] = [:]
@@ -152,8 +169,10 @@ final class Engine: CKSyncEngineDelegate, @unchecked Sendable {
         case .sentRecordZoneChanges(let e):
             sent(e)
         case .didFetchChanges:
+            lock.lock(); stumbledFetch = false; lock.unlock()
             tell("status", "fetched")
         case .didSendChanges:
+            lock.lock(); stumbledSend = false; lock.unlock()
             tell("status", "sent")
         default:
             break
@@ -226,6 +245,7 @@ final class Engine: CKSyncEngineDelegate, @unchecked Sendable {
             lock.lock()
             if pending[saved.recordID]?.changed == w.changed { pending[saved.recordID] = nil }
             failed[saved.recordID] = nil
+            stumbled.remove(saved.recordID)
             lock.unlock()
             done.append(w)
         }
@@ -253,8 +273,12 @@ final class Engine: CKSyncEngineDelegate, @unchecked Sendable {
             default:
                 lock.lock()
                 if let w = pending.removeValue(forKey: id) { failed[id] = (w.changed, Date()) }
+                // A record that changes again (the lease, every minute) is a
+                // new try: it is weighed by the record, not by its version.
+                let first = isPassing(f.error) && stumbled.insert(id).inserted
+                if !isPassing(f.error) { stumbled.remove(id) }
                 lock.unlock()
-                tell("error", "\(id.recordName): \(f.error.localizedDescription)")
+                if !first { tell("error", "\(id.recordName): \(f.error.localizedDescription)") }
             }
         }
         if zonesMissing { addZones() }
@@ -264,12 +288,22 @@ final class Engine: CKSyncEngineDelegate, @unchecked Sendable {
         tell("fetched", records: theirs)
     }
 
+    /// A fetch or send that failed: told unless it is the first passing one.
+    func failed(_ flag: ReferenceWritableKeyPath<Engine, Bool>, _ what: String, _ error: Error) {
+        lock.lock()
+        let first = isPassing(error) && !self[keyPath: flag]
+        self[keyPath: flag] = isPassing(error)
+        lock.unlock()
+        if !first { tell("error", "\(what): \(error.localizedDescription)") }
+    }
+
     /// Another account, or none: what this Mac knew of iCloud no longer holds.
     func forget() {
         lock.lock()
         systemFields = [:]
         pending = [:]
         failed = [:]
+        stumbled = []
         lock.unlock()
         try? FileManager.default.removeItem(at: fieldsFile)
         try? FileManager.default.removeItem(at: stateFile)
@@ -305,7 +339,7 @@ public func yoru_sync_save(_ json: UnsafePointer<CChar>) {
 public func yoru_sync_fetch() {
     guard let engine = shared?.engine else { return }
     Task {
-        do { try await engine.fetchChanges() } catch { shared?.tell("error", "fetch: \(error.localizedDescription)") }
+        do { try await engine.fetchChanges() } catch { shared?.failed(\.stumbledFetch, "fetch", error) }
     }
 }
 
@@ -314,7 +348,7 @@ public func yoru_sync_fetch() {
 public func yoru_sync_send() {
     guard let engine = shared?.engine else { return }
     Task {
-        do { try await engine.sendChanges() } catch { shared?.tell("error", "send: \(error.localizedDescription)") }
+        do { try await engine.sendChanges() } catch { shared?.failed(\.stumbledSend, "send", error) }
     }
 }
 
@@ -343,4 +377,16 @@ public func yoru_sync_entitled() -> Bool {
     guard let task = SecTaskCreateFromSelf(nil) else { return false }
     let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-identifiers" as CFString, nil)
     return (value as? [String])?.contains(containerId) ?? false
+}
+
+/// Whether this build talks to CloudKit's Production environment (the
+/// public build) rather than Development (a build signed with the
+/// development profile): two separate databases, so a Mac that changes
+/// build must send everything again (docs/icloud.md).
+@_cdecl("yoru_sync_production")
+public func yoru_sync_production() -> Bool {
+    guard let task = SecTaskCreateFromSelf(nil) else { return false }
+    let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-environment" as CFString, nil)
+    if let s = value as? String { return s == "Production" }
+    return (value as? [String])?.contains("Production") ?? false
 }

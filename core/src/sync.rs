@@ -97,6 +97,15 @@ pub trait Store: Send + Sync {
     /// Take records from the other Macs; how many changed something here.
     /// One that refers to a record not here yet waits for it.
     fn apply(&self, records: &[Record]) -> usize;
+    /// Queue everything again, deletions included: after an import, or
+    /// when this Mac moves to another CloudKit environment (docs/icloud.md).
+    fn requeue(&self) {}
+    /// Of these records, the ones this store has never had: an import adds
+    /// them and leaves everything already here alone (docs/icloud.md, Export
+    /// and import).
+    fn missing(&self, records: &[Record]) -> Vec<Record> {
+        records.to_vec()
+    }
 }
 
 /// The id of this Mac, the same for every store: made once, kept in
@@ -279,6 +288,32 @@ impl<I: Items> Store for Ledger<I> {
             }
         }
         self.save(&entries);
+    }
+
+    fn requeue(&self) {
+        let mut entries = self.entries.lock().unwrap();
+        self.scan(&mut entries);
+        entries.values_mut().for_each(|e| e.queued = true);
+        self.save(&entries);
+    }
+
+    /// A setting stamped at 1 is a default a new Mac had before it ever
+    /// synced: it counts as missing, unless it holds the same value. Any
+    /// other item here stays as it is.
+    fn missing(&self, records: &[Record]) -> Vec<Record> {
+        let mut entries = self.entries.lock().unwrap();
+        if self.scan(&mut entries) {
+            self.save(&entries);
+        }
+        records
+            .iter()
+            .filter(|r| r.zone == self.zone && r.kind == self.kind && !r.deleted)
+            .filter(|r| {
+                let same = || r.fields.get("json").and_then(Field::as_text).and_then(|j| serde_json::from_str(j).ok()).map(|v| hash(&v));
+                entries.get(&r.uid).is_none_or(|e| self.kind == "setting" && !e.deleted && e.changed <= 1 && same() != Some(e.hash))
+            })
+            .cloned()
+            .collect()
     }
 
     fn apply(&self, records: &[Record]) -> usize {

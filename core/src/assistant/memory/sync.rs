@@ -283,6 +283,42 @@ fn apply_all(db: &Connection, records: &[Record]) -> rusqlite::Result<usize> {
     Ok(changed)
 }
 
+impl Memory {
+    /// Every entity as (kind, name in lower case) → uid: an import makes
+    /// the same person from another Mac one node with the one here.
+    pub fn entity_uids(&self) -> std::collections::HashMap<(String, String), String> {
+        self.with_db(|db| {
+            db.prepare("SELECT coalesce(kind, ''), lower(name), uid FROM entities WHERE uid IS NOT NULL")
+                .and_then(|mut stmt| stmt.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?.collect())
+                .unwrap_or_default()
+        })
+    }
+
+    /// What the facts and relations here say, as (entity uids, text):
+    /// an import skips one that says the same again.
+    pub fn statements(&self) -> std::collections::HashSet<(String, String)> {
+        self.with_db(|db| {
+            let facts = "SELECT e.uid, f.text FROM facts f JOIN entities e ON e.id = f.about WHERE f.valid_to IS NULL";
+            let relations = "SELECT a.uid || ' ' || b.uid, r.kind FROM relations r JOIN entities a ON a.id = r.a JOIN entities b ON b.id = r.b WHERE r.valid_to IS NULL";
+            let mut out = std::collections::HashSet::new();
+            for sql in [facts, relations] {
+                if let Ok(mut stmt) = db.prepare(sql)
+                    && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                {
+                    out.extend(rows.flatten());
+                }
+            }
+            out
+        })
+    }
+
+    /// A copy of the database, whole and consistent (its WAL folded in).
+    pub fn copy_to(&self, file: &std::path::Path) -> Result<(), String> {
+        let _ = std::fs::remove_file(file);
+        self.with_db(|db| db.execute("VACUUM INTO ?1", [file.to_string_lossy()])).map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
 impl Store for Memory {
     fn device(&self) -> String {
         self.with_db(|db| db.query_row("SELECT value FROM meta WHERE key = 'device'", [], |r| r.get(0)).unwrap_or_default())
@@ -315,6 +351,26 @@ impl Store for Memory {
                 let _ = db.execute("DELETE FROM sync_outbox WHERE kind = ?1 AND uid = ?2 AND changed = ?3", params![r.kind, r.uid, r.changed]);
             }
         });
+    }
+
+    fn requeue(&self) {
+        self.with_db(|db| {
+            for t in &TABLES {
+                let _ = db.execute(&format!("INSERT OR REPLACE INTO sync_outbox(kind, uid, changed) SELECT '{}', uid, changed FROM {} WHERE uid IS NOT NULL", t.kind, t.name), []);
+            }
+            let _ = db.execute("INSERT OR REPLACE INTO sync_outbox(kind, uid, changed) SELECT kind, uid, changed FROM sync_tombstones", []);
+        });
+    }
+
+    fn missing(&self, records: &[Record]) -> Vec<Record> {
+        self.with_db(|db| {
+            records
+                .iter()
+                .filter(|r| r.zone == ZONE && !r.deleted)
+                .filter(|r| table(&r.kind).is_some_and(|(_, t)| id_of(db, t.name, &r.uid).is_none() && tombstone(db, t.kind, &r.uid).is_none()))
+                .cloned()
+                .collect()
+        })
     }
 
     fn apply(&self, records: &[Record]) -> usize {
