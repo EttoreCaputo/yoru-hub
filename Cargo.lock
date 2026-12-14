@@ -7320,7 +7320,7 @@ dependencies = [
 
 [[package]]
 name = "yoru-app"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "block2",
  "ctrlc",
@@ -7344,7 +7344,7 @@ dependencies = [
 
 [[package]]
 name = "yoru-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "clap",
  "ctrlc",
@@ -7354,7 +7354,7 @@ dependencies = [
 
 [[package]]
 name = "yoru-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
