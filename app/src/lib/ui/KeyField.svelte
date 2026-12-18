@@ -7,7 +7,7 @@
   import { i18n } from "../i18n/index.svelte";
   import type { KeyCheck, KeySource } from "../types";
 
-  let { provider, source, placeholder = "", onchange }: { provider: string; source: KeySource | null; placeholder?: string; onchange?: () => void } = $props();
+  let { provider, source, placeholder = "", env = "", onchange }: { provider: string; source: KeySource | null; placeholder?: string; env?: string; onchange?: () => void } = $props();
   const t = $derived(i18n.t.settings);
   let key = $state("");
   let busy = $state(false);
@@ -48,7 +48,7 @@
 <div class="key">
   <div class="state">
     <span class="dot {source ? (check?.state === 'invalid' ? 'wrong' : 'done') : 'wait'}"></span>
-    <span>{source === "env" ? t.keyFromEnv(`${provider.toUpperCase()}_API_KEY`) : source === "saved" ? t.keySaved : t.keyMissing}</span>
+    <span>{source === "env" ? t.keyFromEnv(env || `${provider.toUpperCase()}_API_KEY`) : source === "saved" ? t.keySaved : t.keyMissing}</span>
     {#if busy && !key}<span class="faint">{t.checking}</span>{:else if check}<span class:error-text={check.state !== "valid"} class:dim={check.state === "valid"}>{t[check.state]}</span>{/if}
   </div>
   <form class="row" onsubmit={(e) => (e.preventDefault(), save(key.trim()))}>

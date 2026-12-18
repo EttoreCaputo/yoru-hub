@@ -35,11 +35,11 @@
     ["claude-haiku-5-5", t.claudeModels.haiku],
   ] as const);
   const brain = $derived(store.info?.brain ?? null);
-  const BRAIN_NAMES: Record<Brain, string> = { anthropic: "Claude", openai: "OpenAI", google: "Gemini", groq: "Groq", ollama: "Ollama" };
+  const BRAIN_NAMES: Record<Brain, string> = { anthropic: "Claude", bedrock: "Claude on Bedrock", azure: "Claude on Foundry", openai: "OpenAI", google: "Gemini", groq: "Groq", ollama: "Ollama" };
   const langName = (id: Lang) => LANGUAGES.find((l) => l.id === id)?.name ?? id;
 
   // Each brain's model, where it's kept, and the models it offers.
-  const MODEL_FIELD = { anthropic: "model", openai: "openai_model", google: "google_model", groq: "groq_model", ollama: "ollama_model" } as const;
+  const MODEL_FIELD = { anthropic: "model", bedrock: "bedrock_model", azure: "azure_model", openai: "openai_model", google: "google_model", groq: "groq_model", ollama: "ollama_model" } as const;
   const modelOf = (b: Brain) => (s ? s[MODEL_FIELD[b]] : "");
 
 
@@ -112,7 +112,7 @@
 
   // What each row says now, and its dot.
   const brainModel = $derived(brain ? modelOf(brain) : "");
-  const brainModelName = $derived(brain === "anthropic" ? (CLAUDE_MODELS.find(([m]) => m === brainModel)?.[1].split(" — ")[0] ?? brainModel) : brainModel);
+  const brainModelName = $derived(brain === "anthropic" || brain === "bedrock" || brain === "azure" ? (CLAUDE_MODELS.find(([m]) => m === brainModel)?.[1].split(" — ")[0] ?? brainModel) : brainModel);
   const firmware = $derived(store.firmware?.state === "version" ? store.firmware.version : null);
   const via = $derived(onWifi(store.port) ? i18n.t.link.wifi : store.port ? i18n.t.link.usb : "");
   const brainProblem = $derived(brain === "ollama" ? t.ollamaNoModel : brain ? t.brainNoKey(BRAIN_NAMES[brain]) : t.noBrain);

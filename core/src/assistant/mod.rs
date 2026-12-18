@@ -1,5 +1,6 @@
 //! Yoru, the assistant: a brain ([`Brain`]: Claude through
-//! [`crate::cloud::anthropic`], or a model on OpenAI, Google, Groq or Ollama through
+//! [`crate::cloud::anthropic`], on Anthropic, Amazon Bedrock or Microsoft
+//! Foundry, or a model on OpenAI, Google, Groq or Ollama through
 //! [`compat`]) with the
 //! user's services (the connectors, [`ExternalTools`]), the board's tools,
 //! the timers, a memory ([`Memory`]) and an inbox ([`Inbox`]).
@@ -126,6 +127,10 @@ const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum Brain {
     /// Claude: paid, the best, with web search and tool search.
     Anthropic,
+    /// Claude on Amazon Bedrock, billed by AWS: tool search, no web search.
+    Bedrock,
+    /// Claude on Microsoft Foundry, billed by Azure: tool search, the basic web search.
+    Azure,
     /// A model on OpenAI: paid by use, no web search.
     #[serde(rename = "openai")]
     OpenAi,
@@ -141,6 +146,8 @@ impl Brain {
     pub fn provider(self) -> &'static cloud::Provider {
         match self {
             Brain::Anthropic => &cloud::ANTHROPIC,
+            Brain::Bedrock => &cloud::BEDROCK,
+            Brain::Azure => &cloud::AZURE,
             Brain::OpenAi => &cloud::OPENAI,
             Brain::Google => &cloud::GOOGLE,
             Brain::Groq => &cloud::GROQ,
@@ -153,16 +160,24 @@ impl Brain {
         self.provider().name
     }
 
-    /// Whether it has its key, or needs none (Ollama).
+    /// Whether it has its key, or needs none (Ollama), and knows where it
+    /// is (Foundry's resource; Bedrock's region has a default).
     pub fn has_key(self) -> bool {
-        !self.provider().needs_key || self.provider().api_key().is_some()
+        let p = self.provider();
+        (!p.needs_key || p.api_key().is_some()) && (p.place.is_none() || p.place().is_some())
+    }
+
+    /// Whether it is Claude, wherever it runs: the turn is
+    /// [`Assistant::run_claude`]'s, not [`compat`]'s.
+    pub fn is_claude(self) -> bool {
+        matches!(self, Brain::Anthropic | Brain::Bedrock | Brain::Azure)
     }
 
     /// The brain when the settings don't choose: the first with a key of
-    /// Claude, OpenAI, Google and Groq. Ollama is only ever chosen: it has no key
-    /// that says the person wants it.
+    /// Claude, OpenAI, Google, Groq, Claude on Bedrock and on Foundry. Ollama
+    /// is only ever chosen: it has no key that says the person wants it.
     pub fn auto() -> Option<Brain> {
-        [Brain::Anthropic, Brain::OpenAi, Brain::Google, Brain::Groq].into_iter().find(|b| b.provider().api_key().is_some())
+        [Brain::Anthropic, Brain::OpenAi, Brain::Google, Brain::Groq, Brain::Bedrock, Brain::Azure].into_iter().find(|b| b.has_key())
     }
 }
 
@@ -176,6 +191,11 @@ pub struct Settings {
     pub provider: Option<Brain>,
     /// Claude's model.
     pub model: String,
+    /// Claude's model on Bedrock, as Anthropic names it (`claude-opus-5-5`)
+    /// or as Bedrock does (`anthropic.claude-opus-5-5`).
+    pub bedrock_model: String,
+    /// The Foundry deployment Claude is called by (by default, the model's id).
+    pub azure_model: String,
     /// Groq's model: one of the chat models in [`cloud::GROQ`]'s catalog.
     pub groq_model: String,
     /// OpenAI's model: one of the chat models in [`cloud::OPENAI`]'s catalog.
@@ -212,6 +232,8 @@ impl Settings {
     pub fn set_model_of(&mut self, brain: Brain, model: &str) {
         let field = match brain {
             Brain::Anthropic => &mut self.model,
+            Brain::Bedrock => &mut self.bedrock_model,
+            Brain::Azure => &mut self.azure_model,
             Brain::OpenAi => &mut self.openai_model,
             Brain::Google => &mut self.google_model,
             Brain::Groq => &mut self.groq_model,
@@ -224,6 +246,8 @@ impl Settings {
     pub fn model_of(&self, brain: Brain) -> &str {
         match brain {
             Brain::Anthropic => &self.model,
+            Brain::Bedrock => &self.bedrock_model,
+            Brain::Azure => &self.azure_model,
             Brain::OpenAi => &self.openai_model,
             Brain::Google => &self.google_model,
             Brain::Groq => &self.groq_model,
@@ -238,6 +262,8 @@ impl Default for Settings {
             name: "Yoru".into(),
             provider: None,
             model: DEFAULT_MODEL.into(),
+            bedrock_model: DEFAULT_MODEL.into(),
+            azure_model: DEFAULT_MODEL.into(),
             groq_model: DEFAULT_GROQ_MODEL.into(),
             openai_model: DEFAULT_OPENAI_MODEL.into(),
             google_model: DEFAULT_GOOGLE_MODEL.into(),
@@ -593,7 +619,7 @@ impl Assistant {
     pub fn limited(&self) -> Option<CloudError> {
         let settings = self.settings();
         match settings.brain()? {
-            Brain::Anthropic => None,
+            brain if brain.is_claude() => None,
             brain => compat::client(&settings, brain).ok()?.limit(),
         }
     }
@@ -1070,23 +1096,25 @@ impl Assistant {
     #[allow(clippy::too_many_arguments)]
     fn run(&self, messages: &mut Vec<Value>, prompt: &str, language: Option<&str>, channel: Channel, settings: &Settings, effort: &str, rounds: usize, host: &dyn Host, on: Option<OnDelta>) -> Result<Reply, String> {
         match settings.brain() {
-            Some(Brain::Anthropic) => {
+            Some(brain) if brain.is_claude() => {
                 messages.push(json!({"role": "user", "content": [{"type": "text", "text": prompt}]}));
-                self.run_claude(messages, settings, effort, rounds, host, on)
+                self.run_claude(brain, messages, settings, effort, rounds, host, on)
             }
             Some(brain) => compat::run(self, brain, messages, prompt, &reminder(language, channel, self.audio_tags()), settings, rounds, host, on),
             None => Err(NO_BRAIN.into()),
         }
     }
 
-    /// A turn on Claude.
-    fn run_claude(&self, messages: &mut Vec<Value>, settings: &Settings, effort: &str, rounds: usize, host: &dyn Host, mut on: Option<OnDelta>) -> Result<Reply, String> {
-        let key = anthropic::api_key().ok_or("no Anthropic API key: add one in Settings (or set ANTHROPIC_API_KEY)")?;
+    /// A turn on Claude, on Anthropic or a cloud (`brain`).
+    #[allow(clippy::too_many_arguments)]
+    fn run_claude(&self, brain: Brain, messages: &mut Vec<Value>, settings: &Settings, effort: &str, rounds: usize, host: &dyn Host, mut on: Option<OnDelta>) -> Result<Reply, String> {
+        let claude = claude_of(brain)?;
+        let wanted = anthropic::model_on(claude.provider, settings.model_of(brain));
         let started = Instant::now();
         let external = self.external();
         let external_tools = external.as_ref().map(|e| e.tools()).unwrap_or_default();
         let board_tools = host.board_tools();
-        let tools = self.tool_list(settings, &board_tools, &external_tools);
+        let tools = self.tool_list(settings, anthropic::web_search_tool(claude.provider), &board_tools, &external_tools);
         let mut system = json!([
             {"type": "text", "text": prompt::system(&settings.name, prompt::Reach::Claude), "cache_control": {"type": "ephemeral"}},
             {"type": "text", "text": self.notes.prompt(false, NOTES_CHARS)},
@@ -1100,7 +1128,7 @@ impl Assistant {
             system.as_array_mut().unwrap().push(json!({"type": "text", "text": audio_tags_rule()}));
         }
         let mut actions = Vec::new();
-        let mut model = settings.model.clone();
+        let mut model = reply_model(brain, &wanted);
         // The parts that stay the same each round, for the context's split.
         let mut base = context::Sizes::default();
         let texts: Vec<usize> = system.as_array().into_iter().flatten().map(|p| p["text"].as_str().map_or(0, str::len)).collect();
@@ -1117,7 +1145,7 @@ impl Assistant {
                 content.push(json!({"type": "text", "text": compat::LAST_ROUND}));
             }
             let mut body = json!({
-                "model": settings.model,
+                "model": wanted,
                 "max_tokens": MAX_TOKENS,
                 "system": system,
                 "tools": tools,
@@ -1142,16 +1170,16 @@ impl Assistant {
                         }
                         on(delta);
                     };
-                    anthropic::messages_stream(&key, &body, &mut relay)
+                    claude.messages_stream(&body, &mut relay)
                 }
-                None => anthropic::messages(&key, &body),
+                None => claude.messages(&body),
             };
             if let Some(id) = &search {
                 self.errand(id, "Web", if response.is_ok() { "done" } else { "failed" }, "search");
             }
             let response = response.map_err(|e| compat::brain_error(&e))?;
             if let Some(m) = response["model"].as_str() {
-                model = m.to_string();
+                model = reply_model(brain, m);
             }
             let used = sizes.measured(model.clone(), context::claude_tokens(&response["usage"]), None);
             let context = Some(used);
@@ -1176,13 +1204,16 @@ impl Assistant {
         Err("it took too many steps; ask again more simply".into())
     }
 
-    /// What the model may call this turn.
-    fn tool_list(&self, settings: &Settings, board: &[Tool], external: &[ExternalTool]) -> Vec<Value> {
+    /// What the model may call this turn; `search` is the web search the
+    /// service runs (none on Bedrock).
+    fn tool_list(&self, settings: &Settings, search: Option<&str>, board: &[Tool], external: &[ExternalTool]) -> Vec<Value> {
         let mut tools: Vec<Value> = own_tools();
         tools.extend(Timers::tools().iter().map(tool_json));
         tools.extend(board.iter().filter(|t| BOARD_ESSENTIALS.contains(&t.name.as_str())).map(tool_json));
-        if settings.web_search {
-            tools.push(json!({"type": "web_search_20260209", "name": "web_search", "max_uses": 5}));
+        if settings.web_search
+            && let Some(search) = search
+        {
+            tools.push(json!({"type": search, "name": "web_search", "max_uses": 5}));
         }
         let deferred: Vec<ExternalTool> = external.iter().cloned().chain(board_extras(board)).chain(app_tools::tools()).chain(mac_tools::tools()).collect();
         if !deferred.is_empty() {
@@ -1570,16 +1601,16 @@ fn text_of(content: &Value) -> String {
 /// One answer in JSON matching `schema`, by `settings`' brain and model.
 fn complete_json_with(settings: &Settings, prompt: &str, schema: &Value) -> Result<String, String> {
     match settings.brain() {
-        Some(Brain::Anthropic) => {
-            let key = anthropic::api_key().ok_or("no Anthropic API key")?;
+        Some(brain) if brain.is_claude() => {
+            let claude = claude_of(brain)?;
             let body = json!({
-                "model": settings.model,
+                "model": anthropic::model_on(claude.provider, settings.model_of(brain)),
                 "max_tokens": 16000,
                 "messages": [{"role": "user", "content": prompt}],
                 "thinking": {"type": "adaptive"},
                 "output_config": {"effort": settings.task_effort, "format": {"type": "json_schema", "schema": schema}},
             });
-            let response = anthropic::messages(&key, &body).map_err(|e| e.to_string())?;
+            let response = claude.messages(&body).map_err(|e| e.to_string())?;
             if response["stop_reason"] == "refusal" {
                 return Err("the model declined to read this output".into());
             }
@@ -1587,6 +1618,23 @@ fn complete_json_with(settings: &Settings, prompt: &str, schema: &Value) -> Resu
         }
         Some(brain) => compat::complete_json(settings, brain, prompt, schema),
         None => Err(NO_BRAIN.into()),
+    }
+}
+
+/// Claude on `brain`'s service, or why it can't be asked.
+fn claude_of(brain: Brain) -> Result<anthropic::Claude, String> {
+    anthropic::Claude::of(brain.provider()).map_err(|e| match e {
+        CloudError::NoKey { provider, env } => format!("no {provider} API key: add one in Settings (or set {env})"),
+        e => e.to_string(),
+    })
+}
+
+/// The model that answered, as the chat names it: on a cloud, with its
+/// service (`bedrock:anthropic.claude-opus-5-5`), as the other brains' are.
+fn reply_model(brain: Brain, model: &str) -> String {
+    match brain {
+        Brain::Anthropic => model.to_string(),
+        brain => format!("{}:{model}", brain.id()),
     }
 }
 
@@ -1602,7 +1650,7 @@ pub const CLAUDE_MODELS: &[(&str, &str)] = &[
 /// choice (none if it isn't running). Whether there is a key is the caller's concern.
 pub fn chat_models(brain: Brain) -> Vec<(String, String)> {
     match brain {
-        Brain::Anthropic => CLAUDE_MODELS.iter().map(|(id, note)| (id.to_string(), note.to_string())).collect(),
+        brain if brain.is_claude() => CLAUDE_MODELS.iter().map(|(id, note)| (id.to_string(), note.to_string())).collect(),
         Brain::Ollama => cloud::list_models(&cloud::OLLAMA).unwrap_or_default().into_iter().map(|id| (id, String::new())).collect(),
         brain => compat::models(brain).into_iter().map(|(id, note)| (id.to_string(), note.to_string())).collect(),
     }
@@ -1620,7 +1668,7 @@ pub struct Summarizer {
 /// The brains whose models write a meeting's summary. Groq's free limit
 /// for the minute is smaller than one summary's request. Ollama's models
 /// are the person's own pick, untried by us, so all of them are offered.
-const SUMMARY_BRAINS: [Brain; 4] = [Brain::Anthropic, Brain::OpenAi, Brain::Google, Brain::Ollama];
+const SUMMARY_BRAINS: [Brain; 6] = [Brain::Anthropic, Brain::Bedrock, Brain::Azure, Brain::OpenAi, Brain::Google, Brain::Ollama];
 
 /// Whether `brain`'s models write a meeting's summary.
 pub fn writes_summaries(brain: Brain) -> bool {
@@ -1643,7 +1691,7 @@ pub fn summarizes(id: &str) -> bool {
 }
 
 impl Brain {
-    pub const ALL: [Brain; 5] = [Brain::Anthropic, Brain::OpenAi, Brain::Google, Brain::Groq, Brain::Ollama];
+    pub const ALL: [Brain; 7] = [Brain::Anthropic, Brain::Bedrock, Brain::Azure, Brain::OpenAi, Brain::Google, Brain::Groq, Brain::Ollama];
 
     /// Its id in settings (`openai`).
     pub fn id(self) -> &'static str {
@@ -1827,13 +1875,13 @@ mod tests {
     #[test]
     fn connectors_are_deferred_behind_tool_search() {
         let a = assistant();
-        let list = a.tool_list(&Settings::default(), &[], &Mail.tools());
+        let list = a.tool_list(&Settings::default(), Some("web_search_20260209"), &[], &Mail.tools());
         let names: Vec<&str> = list.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"notify") && names.contains(&"web_search") && names.contains(&"tool_search_tool_bm25"));
         let send = list.iter().find(|t| t["name"] == "gmail__send").unwrap();
         assert_eq!(send["defer_loading"], true);
         assert!(send["description"].as_str().unwrap().contains("asked to allow"));
-        let plain = a.tool_list(&Settings { web_search: false, ..Settings::default() }, &[], &[]);
+        let plain = a.tool_list(&Settings { web_search: false, ..Settings::default() }, Some("web_search_20260209"), &[], &[]);
         // The app's own tools are always there to find, deferred like a service's.
         assert!(!plain.iter().any(|t| t["name"] == "web_search"));
         assert!(plain.iter().any(|t| t["name"] == "tool_search_tool_bm25"));
@@ -1845,7 +1893,7 @@ mod tests {
         let a = assistant();
         let tool = |name: &str| Tool { name: name.into(), description: format!("{name} on the board"), input_schema: json!({"type": "object"}) };
         let board = vec![tool("react"), tool("get_state"), tool("set_volume"), tool("show_menu")];
-        let list = a.tool_list(&Settings { web_search: false, ..Settings::default() }, &board, &[]);
+        let list = a.tool_list(&Settings { web_search: false, ..Settings::default() }, Some("web_search_20260209"), &board, &[]);
         let loaded: Vec<&str> = list.iter().filter(|t| t.get("defer_loading").is_none()).filter_map(|t| t["name"].as_str()).collect();
         assert!(loaded.contains(&"react") && loaded.contains(&"get_state") && loaded.contains(&"tool_search_tool_bm25"));
         let volume = list.iter().find(|t| t["name"] == "set_volume").unwrap();
@@ -1925,6 +1973,42 @@ mod tests {
         assert_eq!(second["messages"][1]["content"][0]["type"], "thinking");
         assert_eq!(second["messages"][2]["content"][0]["tool_use_id"], "t1");
         assert_eq!(a.chat().len(), 2);
+    }
+
+    #[test]
+    fn claude_on_bedrock_and_foundry_takes_their_names_and_no_fallbacks() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = |model: &str| json!({"model": model, "stop_reason": "end_turn", "content": [{"type": "text", "text": "Ciao!"}]});
+        let (url, requests) = fake_api(vec![answer("anthropic.claude-sonnet-5-5"), answer("my-claude")]);
+        // SAFETY: tests that read these variables run in this process only through this test.
+        unsafe {
+            std::env::set_var("BEDROCK_BASE_URL", format!("{url}/v1/messages"));
+            std::env::set_var("AWS_BEARER_TOKEN_BEDROCK", "bedrock-key");
+            std::env::set_var("ANTHROPIC_FOUNDRY_BASE_URL", &url);
+            std::env::set_var("ANTHROPIC_FOUNDRY_API_KEY", "foundry-key");
+        }
+        let a = assistant();
+        a.set_settings(Settings { provider: Some(Brain::Bedrock), bedrock_model: "claude-sonnet-5-5".into(), ..Settings::default() }).unwrap();
+        let reply = a.respond("Ciao", Some("it"), Channel::Text, &NoBoard).unwrap();
+        assert_eq!((reply.text.as_str(), reply.model.as_str()), ("Ciao!", "bedrock:anthropic.claude-sonnet-5-5"));
+        let sent = requests.recv().unwrap();
+        assert_eq!(sent["model"], "anthropic.claude-sonnet-5-5");
+        assert!(sent.get("fallbacks").is_none());
+        // Bedrock runs no web search; tool search, yes.
+        let tools: Vec<&str> = sent["tools"].as_array().unwrap().iter().filter_map(|t| t["type"].as_str()).collect();
+        assert!(!tools.iter().any(|t| t.starts_with("web_search")));
+        a.forget_conversation();
+        a.set_settings(Settings { provider: Some(Brain::Azure), azure_model: "my-claude".into(), ..Settings::default() }).unwrap();
+        assert_eq!(a.respond("Ciao", Some("it"), Channel::Text, &NoBoard).unwrap().model, "azure:my-claude");
+        let sent = requests.recv().unwrap();
+        assert_eq!(sent["model"], "my-claude");
+        assert!(sent["tools"].as_array().unwrap().iter().any(|t| t["type"] == "web_search_20250305"));
+        // SAFETY: as above.
+        unsafe {
+            for v in ["BEDROCK_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_API_KEY"] {
+                std::env::remove_var(v);
+            }
+        }
     }
 
     #[test]

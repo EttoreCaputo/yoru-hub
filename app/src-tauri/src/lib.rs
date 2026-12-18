@@ -823,6 +823,23 @@ async fn set_api_key(app: AppHandle, provider: String, key: Option<String>) -> R
     .map_err(|e| e.to_string())?
 }
 
+/// Save where a service is (Bedrock's region, Foundry's resource or its
+/// Target URI; `None` or empty forgets it), then check its key there when
+/// it has one.
+#[tauri::command]
+async fn set_service_place(provider: String, place: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Provider::by_id(&provider).ok_or_else(|| format!("unknown provider {provider}"))?;
+        cloud::set_place(p, place.as_deref()).map_err(|e| e.to_string())?;
+        match p.check_key() {
+            Ok(()) | Err(CloudError::NoKey { .. } | CloudError::RateLimited { .. }) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Whether a provider's key works: `valid`, `invalid` (refused or missing) or
 /// `unknown` (it couldn't be asked), with why.
 #[derive(Serialize)]
@@ -2241,7 +2258,7 @@ pub fn run() {
             wifi_info, wifi_scan, wifi_setup, wifi_enable, wifi_forget, wifi_pair,
             firmware_info, identify_board, flash_board,
             confirmations, confirm, mcp_info, claude_mcp,
-            voice_info, set_voice, set_api_key, check_api_key, open_key_page, elevenlabs_voices, download_model, cancel_download, delete_model, install_engine,
+            voice_info, set_voice, set_api_key, set_service_place, check_api_key, open_key_page, elevenlabs_voices, download_model, cancel_download, delete_model, install_engine,
             spoken_clips, spoken_audio, delete_spoken, clear_spoken, export_spoken,
             meetings::meeting_sources, meetings::meeting_calendar, meetings::meetings_list, meetings::meeting_active, meetings::meeting_start, meetings::meeting_stop,
             meetings::rename_meeting, meetings::delete_meeting, folders::folders, folders::create_folder, folders::rename_folder, folders::delete_folder, folders::move_to_folder, meetings::meeting_audio, meetings::open_audio_privacy,

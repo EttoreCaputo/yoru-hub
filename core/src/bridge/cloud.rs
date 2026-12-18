@@ -79,7 +79,11 @@ fn llm(settings: Option<&crate::assistant::Settings>) -> Option<Value> {
     let model = settings.map(|s| s.model_of(brain).to_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| default_model(brain).into());
     let key = provider.api_key()?;
     Some(match provider.api {
-        Api::Anthropic => json!({"api": "anthropic", "url": format!("{}/v1/messages", provider.url()), "key": key, "model": model}),
+        // Bedrock and Foundry take the same request, at their own address.
+        Api::Anthropic => {
+            let base = crate::cloud::anthropic::base_of(provider).ok()?;
+            json!({"api": "anthropic", "url": format!("{base}/v1/messages"), "key": key, "model": crate::cloud::anthropic::model_on(provider, &model)})
+        }
         _ => {
             // The catalog's settings for it: reasoning off, which also lets OpenAI's answer at once.
             let params = provider.models.iter().find(|m| m.id == model).and_then(|m| serde_json::from_str::<Value>(m.params).ok());
@@ -96,7 +100,7 @@ fn llm(settings: Option<&crate::assistant::Settings>) -> Option<Value> {
 
 fn default_model(brain: Brain) -> &'static str {
     match brain {
-        Brain::Anthropic => crate::assistant::DEFAULT_MODEL,
+        Brain::Anthropic | Brain::Bedrock | Brain::Azure => crate::assistant::DEFAULT_MODEL,
         Brain::OpenAi => crate::assistant::DEFAULT_OPENAI_MODEL,
         Brain::Google => crate::assistant::DEFAULT_GOOGLE_MODEL,
         Brain::Groq | Brain::Ollama => crate::assistant::DEFAULT_GROQ_MODEL,

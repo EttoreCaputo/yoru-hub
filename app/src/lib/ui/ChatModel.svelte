@@ -12,8 +12,8 @@
   import type { AssistantSettings, Brain } from "../types";
   import ModelPicker, { type Choice } from "./ModelPicker.svelte";
 
-  const NAMES: Record<Brain, string> = { anthropic: "Claude", openai: "OpenAI", google: "Gemini", groq: "Groq", ollama: "Ollama" };
-  const FIELD = { anthropic: "model", openai: "openai_model", google: "google_model", groq: "groq_model", ollama: "ollama_model" } as const;
+  const NAMES: Record<Brain, string> = { anthropic: "Claude", bedrock: "Claude on Bedrock", azure: "Claude on Foundry", openai: "OpenAI", google: "Gemini", groq: "Groq", ollama: "Ollama" };
+  const FIELD = { anthropic: "model", bedrock: "bedrock_model", azure: "azure_model", openai: "openai_model", google: "google_model", groq: "groq_model", ollama: "ollama_model" } as const;
 
   const info = $derived(store.info);
   const s = $derived(info?.settings);
@@ -26,7 +26,11 @@
   });
 
   const keyed = $derived<Brain[]>(
-    !info ? [] : (["anthropic", "openai", "google", "groq"] as Brain[]).filter((b) => (b === "anthropic" ? info.key : b === "openai" ? info.openai_key : b === "google" ? info.google_key : info.groq_key)),
+    !info
+      ? []
+      : (["anthropic", "bedrock", "azure", "openai", "google", "groq"] as Brain[]).filter((b) =>
+          b === "anthropic" ? info.key : b === "bedrock" ? info.bedrock_key : b === "azure" ? info.azure_key && info.azure_place.value : b === "openai" ? info.openai_key : b === "google" ? info.google_key : info.groq_key,
+        ),
   );
 
   const choices = $derived.by<Choice[]>(() => {
@@ -34,8 +38,9 @@
     const settings = i18n.t.settings;
     const out: Choice[] = [];
     for (const b of keyed) {
+      const claude = b === "anthropic" || b === "bedrock" || b === "azure";
       const described: [string, string][] =
-        b === "anthropic"
+        claude
           ? [
               ["claude-opus-5-5", settings.claudeModels.opus],
               ["claude-sonnet-5-5", settings.claudeModels.sonnet],
@@ -43,7 +48,7 @@
             ]
           : ((b === "openai" ? info.openai_models : b === "google" ? info.google_models : info.groq_models) ?? []).map((m) => [m.id, m.note]);
       for (const [model, note] of described) {
-        const [name, ...rest] = note.split(b === "anthropic" ? " — " : ":");
+        const [name, ...rest] = note.split(claude ? " — " : ":");
         out.push({ value: `${b}:${model}`, label: `${NAMES[b]} ${name.trim() || model}`, note: rest.join(":").trim() || model, group: NAMES[b] });
       }
     }

@@ -8,6 +8,8 @@
 //!   yoru --stt --tts              # ...and talk with it, with spoken replies
 //!   yoru cloud key groq           # Yoru's brain, free with daily limits: a Groq API key (read from stdin)
 //!   yoru cloud key anthropic      # ...or Claude, paid and the best: an Anthropic API key (or openai: GPT, paid)
+//!   yoru cloud key bedrock        # ...or Claude on Amazon Bedrock (an API key), in a region:
+//!   yoru cloud place bedrock eu-west-1   # (azure: Claude on Microsoft Foundry, its resource's name)
 //!   yoru settings provider groq   # which brain (anthropic, openai, groq, ollama, auto); groq_model openai/gpt-oss-20b
 //!   yoru settings ollama_model qwen3:8b   # a model on this computer, through Ollama: no key
 //!   yoru ask "che email ho?"      # ask the assistant, as if said to the board
@@ -221,8 +223,9 @@ enum Command {
         action: connectors_cmd::Action,
     },
     /// The assistant's settings: `settings` prints them, `settings KEY VALUE`
-    /// changes one (name, provider: anthropic, openai, google, groq, ollama or auto;
-    /// model: Claude's; openai_model, google_model, groq_model, ollama_model; effort,
+    /// changes one (name, provider: anthropic, bedrock, azure, openai, google, groq,
+    /// ollama or auto; model: Claude's; bedrock_model, azure_model (Foundry's
+    /// deployment), openai_model, google_model, groq_model, ollama_model; effort,
     /// task_effort, web_search: Claude only; think: Ollama only; recap,
     /// recap_at, recap_weekdays_only, quiet, quiet_from, quiet_to)
     Settings {
@@ -319,6 +322,16 @@ enum CloudAction {
         /// Forget the saved key instead
         #[arg(long)]
         forget: bool,
+    },
+    /// Save where a service is: Amazon Bedrock's AWS region (bedrock,
+    /// us-east-1 if unset) or Microsoft Foundry's resource (azure: its
+    /// name, or the deployment's Target URI). AWS_REGION and
+    /// ANTHROPIC_FOUNDRY_RESOURCE win over it
+    Place {
+        /// bedrock or azure
+        provider: String,
+        /// The region or resource; none forgets the saved one
+        place: Option<String>,
     },
 }
 
@@ -1086,6 +1099,13 @@ fn cloud_command(action: Option<CloudAction>) -> ExitCode {
                     None => format!("no key: get one at {}, then yoru cloud key {}", p.keys_url, p.id),
                 };
                 println!("{:<8} {}. {key}", p.id, p.note);
+                if let Some(place) = &p.place {
+                    match p.place_source() {
+                        Some((value, Some(cloud::KeySource::Env))) => println!("         {} {value} from {}", place.what, place.env),
+                        Some((value, _)) => println!("         {} {value}", place.what),
+                        None => println!("         no {}: yoru cloud place {} <{}>", place.what, p.id, place.what),
+                    }
+                }
                 if p.api == cloud::Api::ElevenLabs {
                     // Its voices are the account's.
                     match p.api_key().map(|_| cloud::elevenlabs::voices()) {
@@ -1131,6 +1151,24 @@ fn cloud_command(action: Option<CloudAction>) -> ExitCode {
                 }
             } else {
                 println!("{} key forgotten", p.name);
+            }
+        }
+        Some(CloudAction::Place { provider, place }) => {
+            let Some(p) = Provider::by_id(&provider).filter(|p| p.place.is_some()) else {
+                eprintln!("only bedrock and azure have a place, not {provider:?}");
+                return ExitCode::FAILURE;
+            };
+            if let Err(e) = cloud::set_place(p, place.as_deref()) {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+            match p.check_key() {
+                Ok(()) => println!("{} saved, and its key works there", p.name),
+                Err(cloud::CloudError::NoKey { .. }) => println!("{} saved: now its key, yoru cloud key {}", p.name, p.id),
+                Err(e) => {
+                    eprintln!("saved, but {e}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
     }

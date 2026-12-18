@@ -504,6 +504,8 @@ const info: AssistantInfo = {
     name: "Yoru",
     provider: onGroq ? "groq" : null,
     model: "claude-opus-5-5",
+    bedrock_model: "claude-opus-5-5",
+    azure_model: "claude-opus-5-5",
     groq_model: "openai/gpt-oss-120b",
     openai_model: "gpt-6-luna",
     google_model: "gemini-4-hydrogen",
@@ -526,6 +528,10 @@ const info: AssistantInfo = {
     { id: "gemini-4-hydrogen", note: "Gemini 4 Hydrogen: fast, made for agents; free tier, then $1.50 / $7.50" },
   ],
   tavily_key: null,
+  bedrock_key: null,
+  azure_key: null,
+  bedrock_place: { value: "us-east-1", source: null, env: "AWS_REGION" },
+  azure_place: { value: null, source: null, env: "ANTHROPIC_FOUNDRY_RESOURCE" },
   openai_models: [
     { id: "gpt-6-luna", note: "GPT-6 Luna: fast and cheap ($0.10 / $0.50 a million tokens)" },
     { id: "gpt-5.4-mini", note: "GPT-5.4 Mini: smarter, still quick ($0.75 / $4.50)" },
@@ -608,6 +614,8 @@ const voice: VoiceInfo = {
   download: null,
   providers: [
     { id: "anthropic", name: "Anthropic", note: "Claude, Yoru's brain; paid by use.", keys_url: "https://platform.claude.com/settings/keys", key_env: "ANTHROPIC_API_KEY", key: info.key },
+    { id: "bedrock", name: "Amazon Bedrock", note: "Claude on your AWS account.", keys_url: "https://console.aws.amazon.com/bedrock/home#/api-keys", key_env: "AWS_BEARER_TOKEN_BEDROCK", key: info.bedrock_key },
+    { id: "azure", name: "Microsoft Foundry", note: "Claude on your Azure subscription.", keys_url: "https://ai.azure.com/", key_env: "ANTHROPIC_FOUNDRY_API_KEY", key: info.azure_key },
     { id: "openai", name: "OpenAI", note: "GPT, a brain for Yoru; paid by use.", keys_url: "https://platform.openai.com/api-keys", key_env: "OPENAI_API_KEY", key: info.openai_key },
     { id: "google", name: "Google", note: "Gemini, a brain for Yoru; free tier or paid by use.", keys_url: "https://aistudio.google.com/apikey", key_env: "GEMINI_API_KEY", key: info.google_key },
     { id: "groq", name: "Groq", note: "Free with daily limits.", keys_url: "https://console.groq.com/keys", key_env: "GROQ_API_KEY", key: info.groq_key },
@@ -626,7 +634,7 @@ const accountVoices: AccountVoice[] = [
 /** The brain as the core picks it: the settings', else the one with a key, Claude first. */
 function resolveBrain() {
   info.brain = info.settings.provider ?? (info.key ? "anthropic" : info.openai_key ? "openai" : info.google_key ? "google" : info.groq_key ? "groq" : null);
-  const ready = { anthropic: !!info.key, openai: !!info.openai_key, google: !!info.google_key, groq: !!info.groq_key, ollama: !!info.settings.ollama_model };
+  const ready = { anthropic: !!info.key, bedrock: !!info.bedrock_key, azure: !!info.azure_key && !!info.azure_place.value, openai: !!info.openai_key, google: !!info.google_key, groq: !!info.groq_key, ollama: !!info.settings.ollama_model };
   info.ready = info.brain ? ready[info.brain] : false;
 }
 
@@ -1097,8 +1105,16 @@ const COMMANDS: Record<string, (a: Record<string, any>) => unknown> = {
     if (a.provider === "openai") info.openai_key = a.key ? "saved" : null;
     if (a.provider === "google") info.google_key = a.key ? "saved" : null;
     if (a.provider === "tavily") info.tavily_key = a.key ? "saved" : null;
+    if (a.provider === "bedrock") info.bedrock_key = a.key ? "saved" : null;
+    if (a.provider === "azure") info.azure_key = a.key ? "saved" : null;
     resolveBrain();
     return voice;
+  },
+  set_service_place: (a) => {
+    const place = a.provider === "bedrock" ? info.bedrock_place : info.azure_place;
+    place.value = a.place || (a.provider === "bedrock" ? "us-east-1" : null);
+    place.source = a.place ? "saved" : null;
+    resolveBrain();
   },
   check_api_key: async () => (await sleep(600), { state: "valid", error: null }),
   elevenlabs_voices: async () => (await sleep(500), accountVoices),

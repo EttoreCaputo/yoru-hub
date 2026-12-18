@@ -159,7 +159,7 @@ pub(super) fn call(a: &Assistant, host: &dyn Host, name: &str, input: &Value) ->
     // A part fits what the brain takes in one tool result, so Groq's
     // smaller results aren't cut (and the rest lost).
     let part = match settings.brain() {
-        Some(brain) if brain != super::Brain::Anthropic => super::compat::budget(brain).result_max.min(READ_CHARS) - 200,
+        Some(brain) if !brain.is_claude() => super::compat::budget(brain).result_max.min(READ_CHARS) - 200,
         _ => READ_CHARS,
     };
     let by = settings.brain().map(|b| format!("{} {}", b.name(), settings.model_of(b))).unwrap_or_default();

@@ -28,7 +28,7 @@ Argmax's Core ML builds (ParakeetKit Pro, SpeakerKit Pro) are under a commercial
 | Speakers, after the meeting | Nemotron 3 Diarization, preset `fast128` (best accuracy and speaker counting) | pyannote community-1 (FluidAudio) above 8 speakers |
 | Who is who across meetings | Voice prints from the pyannote embedder (WeSpeaker), matched by cosine similarity | Since 2026-11-08 the microphone's voice and every speaker you name in a transcript join that person's voice print in Yoru's memory, so Yoru knows them when they talk to him (`Assistant::learn_voices`, [memory.md](memory.md)) |
 | Echo on the microphone | VoiceProcessingIO | |
-| Summary | The local model on `llama-server`, with a context long enough for an hour of talk (about 15,000 tokens; the assistant's is 8,192), or Ollama | The brain picked in Settings, or any model of a provider with a key (Claude, OpenAI, Gemini, Groq, Ollama), when the user picks it |
+| Summary | The local model on `llama-server`, with a context long enough for an hour of talk (about 15,000 tokens; the assistant's is 8,192), or Ollama | The brain picked in Settings, or any model of a provider with a key (Claude, also on Bedrock or Foundry, OpenAI, Gemini, Groq, Ollama), when the user picks it |
 
 Nemotron 3 Diarization says who speaks when, but gives no voice print to keep: the pyannote embedder runs on each speaker's segments to name them.
 

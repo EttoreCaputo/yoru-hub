@@ -249,6 +249,12 @@ pub struct AssistantInfo {
     google_models: Vec<BrainModel>,
     /// Where the Tavily key comes from: the board searches the web with it.
     tavily_key: Option<KeySource>,
+    /// Where the keys of Claude on Amazon Bedrock and Microsoft Foundry come from.
+    bedrock_key: Option<KeySource>,
+    azure_key: Option<KeySource>,
+    /// Bedrock's region and Foundry's resource.
+    bedrock_place: PlaceInfo,
+    azure_place: PlaceInfo,
     /// Groq's free limit, while it is waited out: what the user reads.
     limited: Option<String>,
     /// Where its files are (memory.md, inbox.json…).
@@ -256,6 +262,21 @@ pub struct AssistantInfo {
     /// "Do not disturb" until then (Unix ms).
     quiet_until: Option<u64>,
     quiet_now: bool,
+}
+
+/// Where a service is ([`cloud::Place`]): the value, where it came from
+/// (`None` with a value: the default) and the variable that wins.
+#[derive(Clone, Serialize)]
+pub struct PlaceInfo {
+    value: Option<String>,
+    source: Option<KeySource>,
+    env: &'static str,
+}
+
+fn place_of(id: &str) -> PlaceInfo {
+    let p = Provider::by_id(id);
+    let (value, source) = p.and_then(|p| p.place_source()).map_or((None, None), |(v, s)| (Some(v), s));
+    PlaceInfo { value, source, env: p.and_then(|p| p.place.as_ref()).map_or("", |p| p.env) }
 }
 
 pub(crate) fn info_of(a: &Assistant) -> AssistantInfo {
@@ -271,6 +292,10 @@ pub(crate) fn info_of(a: &Assistant) -> AssistantInfo {
         google_key: Provider::by_id("google").and_then(|p| p.key_source()).map(|(_, s)| s),
         google_models: brain_models(Brain::Google),
         tavily_key: Provider::by_id("tavily").and_then(|p| p.key_source()).map(|(_, s)| s),
+        bedrock_key: Provider::by_id("bedrock").and_then(|p| p.key_source()).map(|(_, s)| s),
+        azure_key: Provider::by_id("azure").and_then(|p| p.key_source()).map(|(_, s)| s),
+        bedrock_place: place_of("bedrock"),
+        azure_place: place_of("azure"),
         limited: a.limited().map(|e| assistant::compat::brain_error(&e)),
         dir: a.dir().map(|d| d.display().to_string()),
         quiet_until: a.quiet_until(),

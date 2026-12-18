@@ -82,6 +82,19 @@ pub struct Provider {
     /// Whether any model id is one of its models: the ones the person has
     /// (Ollama's), not a catalog ([`ANY_MODEL`]).
     pub any_model: bool,
+    /// Where the service is besides its key, for Claude on a cloud
+    /// (Bedrock's region, Foundry's resource); `None` for the others.
+    pub place: Option<Place>,
+}
+
+/// What says where a service is: read from `env`, else saved with
+/// [`set_place`], else `default`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Place {
+    pub env: &'static str,
+    /// What the person types: `region`, `resource`.
+    pub what: &'static str,
+    pub default: &'static str,
 }
 
 /// A model of a [`Provider`].
@@ -154,6 +167,7 @@ pub const GROQ: Provider = Provider {
     ],
     needs_key: true,
     any_model: false,
+    place: None,
 };
 
 /// [ElevenLabs](https://elevenlabs.io): voices only, those of the account,
@@ -170,6 +184,7 @@ pub const ELEVENLABS: Provider = Provider {
     models: &[],
     needs_key: true,
     any_model: false,
+    place: None,
 };
 
 /// [Tavily](https://tavily.com): web search, no models. Its key goes to the
@@ -186,6 +201,7 @@ pub const TAVILY: Provider = Provider {
     models: &[],
     needs_key: true,
     any_model: false,
+    place: None,
 };
 
 /// What `elevenlabs:voice/<voice_id>` names: a voice of the person's
@@ -215,6 +231,46 @@ pub const ANTHROPIC: Provider = Provider {
     models: &[],
     needs_key: true,
     any_model: false,
+    place: None,
+};
+
+/// [Claude in Amazon Bedrock](https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock):
+/// Claude through the Messages API on AWS's `bedrock-mantle` endpoint,
+/// billed by AWS. The key is an Amazon Bedrock API key (a bearer token);
+/// the place is the AWS region. Model ids carry an `anthropic.` prefix. No
+/// web search, no Models API (December 2026).
+pub const BEDROCK: Provider = Provider {
+    id: "bedrock",
+    name: "Amazon Bedrock",
+    api: Api::Anthropic,
+    base_url: "https://bedrock-mantle.{place}.api.aws/anthropic",
+    key_env: "AWS_BEARER_TOKEN_BEDROCK",
+    keys_url: "https://console.aws.amazon.com/bedrock/home#/api-keys",
+    note: "Claude on your AWS account, billed by AWS. What you ask and what Yoru reads for you are sent to Amazon Bedrock",
+    models: &[],
+    needs_key: true,
+    any_model: false,
+    place: Some(Place { env: "AWS_REGION", what: "region", default: "us-east-1" }),
+};
+
+/// [Claude in Microsoft Foundry](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry):
+/// Claude through the Messages API on an Azure resource, billed through
+/// the Azure Marketplace. The key is the deployment's key; the place is the
+/// resource's name (or its whole Target URI); the model is the deployment's
+/// name. No Models API; deployments hosted on Azure only take the basic web
+/// search (December 2026).
+pub const AZURE: Provider = Provider {
+    id: "azure",
+    name: "Microsoft Foundry",
+    api: Api::Anthropic,
+    base_url: "https://{place}.services.ai.azure.com/anthropic",
+    key_env: "ANTHROPIC_FOUNDRY_API_KEY",
+    keys_url: "https://ai.azure.com/",
+    note: "Claude on your Azure subscription, billed by Microsoft. What you ask and what Yoru reads for you are sent to Microsoft Foundry",
+    models: &[],
+    needs_key: true,
+    any_model: false,
+    place: Some(Place { env: "ANTHROPIC_FOUNDRY_RESOURCE", what: "resource", default: "" }),
 };
 
 /// [OpenAI](https://platform.openai.com): a brain for the assistant, paid
@@ -238,6 +294,7 @@ pub const OPENAI: Provider = Provider {
     ],
     needs_key: true,
     any_model: false,
+    place: None,
 };
 
 /// OpenAI's models call tools through Chat Completions only without reasoning.
@@ -269,6 +326,7 @@ pub const GOOGLE: Provider = Provider {
     ],
     needs_key: true,
     any_model: false,
+    place: None,
 };
 
 /// Gemini thinks briefly, with room for the thinking and the answer.
@@ -289,6 +347,7 @@ pub const OLLAMA: Provider = Provider {
     models: &[],
     needs_key: false,
     any_model: true,
+    place: None,
 };
 
 /// What `ollama:<model>` names: a model the person has, not in the catalog.
@@ -317,7 +376,7 @@ fn is_not_chat(model: &str) -> bool {
 }
 
 /// Every service Yoru can use.
-pub const PROVIDERS: &[Provider] = &[ANTHROPIC, OPENAI, GOOGLE, GROQ, OLLAMA, ELEVENLABS, TAVILY];
+pub const PROVIDERS: &[Provider] = &[ANTHROPIC, BEDROCK, AZURE, OPENAI, GOOGLE, GROQ, OLLAMA, ELEVENLABS, TAVILY];
 
 impl Provider {
     pub fn by_id(id: &str) -> Option<&'static Provider> {
@@ -347,9 +406,27 @@ impl Provider {
                 None => Ok(()),
             },
             Api::ElevenLabs => elevenlabs::check_key(&key),
-            Api::Anthropic => anthropic::check_key(&key),
+            Api::Anthropic => anthropic::Claude::of(self)?.check(),
             Api::Tavily => tavily::check_key(&key),
         }
+    }
+
+    /// Where it is ([`Place`]): its variable, else what was saved, else
+    /// the default; `None` when it has no place or none is known.
+    pub fn place(&self) -> Option<String> {
+        self.place_source().map(|(p, _)| p)
+    }
+
+    /// [`Provider::place`] and where it came from (`None` too for the default).
+    pub fn place_source(&self) -> Option<(String, Option<KeySource>)> {
+        let place = self.place.as_ref()?;
+        if let Some(p) = std::env::var(place.env).ok().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+            return Some((p, Some(KeySource::Env)));
+        }
+        if let Some(p) = saved_keys().remove(&place_key(self)) {
+            return Some((p, Some(KeySource::Saved)));
+        }
+        (!place.default.is_empty()).then(|| (place.default.to_string(), None))
     }
 
     /// Its key, or an empty one when it needs none.
@@ -492,6 +569,8 @@ pub fn provider_models(provider: &'static Provider) -> Result<Vec<ListedModel>, 
                 (m, String::new(), String::new(), chat, stt)
             })
             .collect(),
+        // Bedrock and Foundry have no Models API: the picker offers Claude's own.
+        Api::Anthropic if provider.id != ANTHROPIC.id => Vec::new(),
         Api::Anthropic => anthropic::list_models(&key)?.into_iter().map(|(m, name)| (m, name, String::new(), true, false)).collect(),
         Api::ElevenLabs | Api::Tavily => Vec::new(),
     };
@@ -521,11 +600,16 @@ fn saved_keys() -> BTreeMap<String, String> {
 /// Save `provider`'s API key in `keys.json` (`None` forgets it), readable
 /// only by this user.
 pub fn set_api_key(provider: &Provider, key: Option<&str>) -> io::Result<()> {
+    write_saved(provider.id, key)
+}
+
+/// `value` saved as `name` in `keys.json` (`None` or empty removes it).
+fn write_saved(name: &str, value: Option<&str>) -> io::Result<()> {
     let file = keys_file().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no data folder"))?;
     let mut keys = saved_keys();
-    match key.map(str::trim).filter(|k| !k.is_empty()) {
-        Some(k) => keys.insert(provider.id.to_string(), k.to_string()),
-        None => keys.remove(provider.id),
+    match value.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => keys.insert(name.to_string(), k.to_string()),
+        None => keys.remove(name),
     };
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
@@ -534,6 +618,20 @@ pub fn set_api_key(provider: &Provider, key: Option<&str>) -> io::Result<()> {
     let tmp = file.with_extension("json.tmp");
     write_private(&tmp, &json)?;
     fs::rename(tmp, file)
+}
+
+/// Where `provider` is kept in `keys.json`: beside its key, as `<id>.place`.
+fn place_key(provider: &Provider) -> String {
+    format!("{}.place", provider.id)
+}
+
+/// Save where `provider` is ([`Place`]: Bedrock's region, Foundry's
+/// resource) in `keys.json` beside its key; `None` forgets it.
+pub fn set_place(provider: &Provider, place: Option<&str>) -> io::Result<()> {
+    if provider.place.is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} has no place to set", provider.name)));
+    }
+    write_saved(&place_key(provider), place)
 }
 
 #[cfg(unix)]
@@ -746,7 +844,7 @@ impl Client {
         match self.model.provider.api {
             Api::OpenAi => openai::check(self),
             Api::ElevenLabs => elevenlabs::check(self),
-            Api::Anthropic => anthropic::check_key(&self.key),
+            Api::Anthropic => anthropic::Claude::of(self.model.provider)?.check(),
             Api::Tavily => tavily::check_key(&self.key),
         }
     }

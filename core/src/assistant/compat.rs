@@ -98,7 +98,7 @@ fn follows_schema(brain: Brain, model: &str) -> bool {
     match brain {
         Brain::OpenAi | Brain::Google => true,
         Brain::Groq => model.starts_with("openai/gpt-oss") || model == "qwen/qwen3.8-27b",
-        Brain::Anthropic | Brain::Ollama => false,
+        Brain::Anthropic | Brain::Bedrock | Brain::Azure | Brain::Ollama => false,
     }
 }
 

@@ -24,6 +24,7 @@
   import type { IconName } from "../icons/icons";
   import Icon from "./Icon.svelte";
   import KeyField from "./KeyField.svelte";
+  import PlaceField from "./PlaceField.svelte";
   import ModelPicker from "./ModelPicker.svelte";
   import Toggle from "./Toggle.svelte";
 
@@ -104,36 +105,46 @@
 
   const LOCAL = "local";
   const SAME = "same";
-  const BRAINS: Brain[] = ["anthropic", "openai", "google", "groq", "ollama"];
+  const BRAINS: Brain[] = ["anthropic", "bedrock", "azure", "openai", "google", "groq", "ollama"];
   /** The brains whose models write a meeting's summary (core's SUMMARY_BRAINS: Groq's free limit is too small). */
-  const SUMMARY_BRAINS: Brain[] = ["anthropic", "openai", "google", "ollama"];
+  const SUMMARY_BRAINS: Brain[] = ["anthropic", "bedrock", "azure", "openai", "google", "ollama"];
+  /** Claude on a cloud: a key and where it is (a region, a resource). */
+  const CLOUDS = ["bedrock", "azure"] as const;
+  type Cloud = (typeof CLOUDS)[number];
+  const isCloud = (svc: string | null): svc is Cloud => (CLOUDS as readonly string[]).includes(svc ?? "");
+  /** Claude, wherever it runs: the same models, effort and web search. */
+  const isClaude = (svc: string | null) => svc === "anthropic" || isCloud(svc);
+  const placeOf = (svc: Cloud) => (svc === "bedrock" ? store.info?.bedrock_place : store.info?.azure_place);
   const LANGS = ["it", "en"];
   /** A service's logo: a letter on its colour. */
   const LOGOS: Record<string, [string, string]> = {
     local: ["⌘", "#6e6890"],
     ollama: ["O", "#4b4b4b"],
     anthropic: ["A", "#c96442"],
+    bedrock: ["B", "#ff9900"],
+    azure: ["Az", "#0078d4"],
     openai: ["O", "#10a37f"],
     google: ["G", "#4285f4"],
     groq: ["G", "#f55036"],
     elevenlabs: ["11", "#2a2a2a"],
     tavily: ["T", "#3b6df0"],
   };
-  const PLACEHOLDERS: Record<string, string> = { anthropic: "sk-ant-…", openai: "sk-proj-…", google: "AIza…", groq: "gsk_…", tavily: "tvly-…" };
+  const PLACEHOLDERS: Record<string, string> = { anthropic: "sk-ant-…", bedrock: "ABSK…", openai: "sk-proj-…", google: "AIza…", groq: "gsk_…", tavily: "tvly-…" };
   const serviceOf = (id: string | undefined | null) => (!id ? null : id.includes(":") ? id.slice(0, id.indexOf(":")) : LOCAL);
   const isLocal = (svc: string | null) => svc === LOCAL || svc === "ollama";
   function nameOf(svc: string): string {
     if (svc === LOCAL) return t.thisMac;
     if (svc === SAME) return t.sameAsThink;
-    const fixed: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", groq: "Groq", ollama: "Ollama", tavily: "Tavily" };
+    const fixed: Record<string, string> = { anthropic: "Anthropic", bedrock: "Amazon Bedrock", azure: "Microsoft Foundry", openai: "OpenAI", google: "Google", groq: "Groq", ollama: "Ollama", tavily: "Tavily" };
     return fixed[svc] ?? voice?.providers.find((p) => p.id === svc)?.name ?? svc;
   }
   function keyOf(svc: string): KeySource | null {
     const i = store.info;
-    const of: Record<string, KeySource | null | undefined> = { anthropic: i?.key, openai: i?.openai_key, google: i?.google_key, groq: i?.groq_key, tavily: i?.tavily_key };
+    const of: Record<string, KeySource | null | undefined> = { anthropic: i?.key, bedrock: i?.bedrock_key, azure: i?.azure_key, openai: i?.openai_key, google: i?.google_key, groq: i?.groq_key, tavily: i?.tavily_key };
     return svc in of ? (of[svc] ?? null) : (voice?.providers.find((p) => p.id === svc)?.key ?? null);
   }
-  const needsKey = (svc: string) => svc !== LOCAL && svc !== "ollama" && svc !== SAME && !keyOf(svc);
+  /** A key is missing, or, on a cloud, where Claude is (Foundry's resource has no default). */
+  const needsKey = (svc: string) => svc !== LOCAL && svc !== "ollama" && svc !== SAME && (!keyOf(svc) || (isCloud(svc) && !placeOf(svc)?.value));
   const uniq = (ids: (string | null)[]) => [...new Set(ids.filter((x): x is string => !!x))].sort((a, b) => (a === LOCAL ? -1 : b === LOCAL ? 1 : 0));
   const profile = (svc: string) => ((PROFILES as string[]).includes(svc) ? profileDefaults(svc as ProfileId, voice?.recommendation?.whisper ?? "small") : null);
 
@@ -178,7 +189,7 @@
 
   // ---- The brain's models ----
 
-  const MODEL_FIELD = { anthropic: "model", openai: "openai_model", google: "google_model", groq: "groq_model", ollama: "ollama_model" } as const;
+  const MODEL_FIELD = { anthropic: "model", bedrock: "bedrock_model", azure: "azure_model", openai: "openai_model", google: "google_model", groq: "groq_model", ollama: "ollama_model" } as const;
   const modelOf = (b: Brain) => (s ? s[MODEL_FIELD[b]] : "");
   const catalog = (b: Brain) => (b === "openai" ? store.info?.openai_models : b === "google" ? store.info?.google_models : b === "groq" ? store.info?.groq_models : undefined) ?? [];
   const CLAUDE = $derived([
@@ -220,7 +231,8 @@
     if (job === "speak") return spoken;
     if (job === "transcribe") return !meet ? null : meet.transcribe_by === "local" ? LOCAL : serviceOf(meet.transcribe_by);
     if (job === "summarize") return !meet ? null : meet.summarize_by ? (serviceOf(meet.summarize_by)) : SAME;
-    if (job === "web") return brain === "anthropic" && s?.web_search ? "anthropic" : keyOf("tavily") ? "tavily" : null;
+    // Bedrock runs no web search of its own; Foundry runs Claude's basic one.
+    if (job === "web") return (brain === "anthropic" || brain === "azure") && s?.web_search ? brain : keyOf("tavily") ? "tavily" : null;
     return null;
   }
   const shown = (job: Job) => pending[job] ?? current(job);
@@ -255,7 +267,7 @@
       const b = svc as Brain;
       const rec = profile(svc)?.brainModel;
       const list: Option[] =
-        b === "anthropic"
+        isClaude(b)
           ? CLAUDE.map(([id, label]) => ({ id, name: label.split(" — ")[0], note: label.split(" — ").slice(1).join(" — "), recommended: id === rec }))
           : b === "ollama"
             ? (ollama ?? []).map((m) => ({ id: m, name: m, note: "" }))
@@ -432,7 +444,7 @@
     }
     if (job === "web") {
       const w = current("web");
-      return w ? { text: w === "anthropic" ? t.claudeSearch : "Tavily", svc: w } : { text: t.webOff, svc: null, kind: "linked" };
+      return w ? { text: w === "tavily" ? "Tavily" : t.claudeSearch, svc: w } : { text: t.webOff, svc: null, kind: "linked" };
     }
     if (job === "summarize" && current(job) === SAME) return { text: t.sameAsThink, svc: null, kind: "linked" };
     if (job === "speak") return { text: LANGS.map((l) => voiceName(vs?.voices[l])).filter((x) => x !== "—").join(" · ") || "—", svc: spoken };
@@ -473,9 +485,9 @@
 
   type Key = { id: string; name: string; source: KeySource | null; env: string };
   const keys = $derived.by<Key[]>(() => {
-    const brainKeys = ["anthropic", "openai", "google", "groq"].map((id) => ({ id, name: nameOf(id), source: keyOf(id), env: voice?.providers.find((p) => p.id === id)?.key_env ?? "" }));
+    const brainKeys = ["anthropic", "bedrock", "azure", "openai", "google", "groq"].map((id) => ({ id, name: nameOf(id), source: keyOf(id), env: voice?.providers.find((p) => p.id === id)?.key_env ?? "" }));
     const voices = (voice?.providers ?? [])
-      .filter((p) => !["anthropic", "openai", "google", "groq", "ollama", "tavily"].includes(p.id))
+      .filter((p) => !["anthropic", "bedrock", "azure", "openai", "google", "groq", "ollama", "tavily"].includes(p.id))
       .map((p) => ({ id: p.id, name: p.name, source: p.key, env: p.key_env }));
     return [...brainKeys, ...voices, { id: "tavily", name: "Tavily", source: keyOf("tavily"), env: "TAVILY_API_KEY" }];
   });
@@ -537,14 +549,17 @@
           <button class="btn small" onclick={() => (keyOpen = keyOpen === k.id ? null : k.id)}>{keyOpen === k.id ? t.close : k.source ? t.manage : t.add}</button>
         </div>
         {#if keyOpen === k.id}
-          <div class="keyfield"><KeyField provider={k.id} source={k.source} placeholder={PLACEHOLDERS[k.id]} onchange={() => keySaved(null, k.id)} /></div>
+          <div class="keyfield">
+            {#if isCloud(k.id)}<PlaceField provider={k.id} place={placeOf(k.id)} onchange={() => keySaved(null, k.id)} />{/if}
+            <KeyField provider={k.id} source={k.source} env={k.env} placeholder={PLACEHOLDERS[k.id]} onchange={() => keySaved(null, k.id)} />
+          </div>
         {/if}
       {/each}
     </div>
     <p class="small dim">{t.keysNote}</p>
     {@render suggestion()}
   {:else if job === "web"}
-    {#if brain === "anthropic" && s}
+    {#if (brain === "anthropic" || brain === "azure") && s}
       <div class="line">
         <span class="t"><b>{t.claudeSearch}</b><span>{t.webClaudeHint}</span></span>
         <Toggle checked={s.web_search} label={t.claudeSearch} onchange={(on) => setBrain((x) => (x.web_search = on))} />
@@ -572,7 +587,8 @@
     {#if svc && needsKey(svc)}
       <div class="keybox">
         <span><b>{t.needKey(nameOf(svc))}</b> {t.keyStays}{#if current(job)} {t.meanwhile(chip(job).text)}{/if}</span>
-        <KeyField provider={svc} source={null} placeholder={PLACEHOLDERS[svc]} onchange={() => keySaved(job, svc)} />
+        {#if isCloud(svc)}<PlaceField provider={svc} place={placeOf(svc)} onchange={() => keySaved(job, svc)} />{/if}
+        <KeyField provider={svc} source={keyOf(svc)} env={voice?.providers.find((p) => p.id === svc)?.key_env ?? ""} placeholder={PLACEHOLDERS[svc]} onchange={() => keySaved(job, svc)} />
       </div>
     {:else if svc}
       {@render models(job, svc)}
@@ -611,7 +627,7 @@
       {#if job === "think" && svc !== "ollama"}
         {#if more === job}
           <div class="all">
-            <ModelPicker value={brain === svc ? modelOf(svc as Brain) : ""} providers={[{ id: svc, name: nameOf(svc) }]} bare custom={svc === "anthropic"} label={t.allModels(nameOf(svc))} onchange={(v) => pick(job, svc, v)} />
+            <ModelPicker value={brain === svc ? modelOf(svc as Brain) : ""} providers={[{ id: svc, name: nameOf(svc) }]} bare custom={isClaude(svc)} label={t.allModels(nameOf(svc))} onchange={(v) => pick(job, svc, v)} />
           </div>
         {:else}
           <button class="more" onclick={() => (more = job)}>{t.allModels(nameOf(svc))} ›</button>
@@ -641,7 +657,11 @@
 
 <!-- What a job adds beside its model: Claude's effort, Ollama's thinking, the voice per language, Gemini Live's model, a turn's details. -->
 {#snippet extras(job: Job, svc: string)}
-  {#if job === "think" && svc === "anthropic" && brain === "anthropic" && s}
+  {#if job === "think" && isCloud(svc)}
+    <div class="line col"><PlaceField provider={svc} place={placeOf(svc)} onchange={() => store.refreshInfo().catch(() => {})} /></div>
+    {#if svc === "azure"}<p class="small dim">{t.azureDeployment}</p>{/if}
+  {/if}
+  {#if job === "think" && isClaude(svc) && brain === svc && s}
     <div class="line">
       <span class="t"><b>{t.effort}</b><span>{t.effortHint}</span></span>
       <div class="seg" role="radiogroup" aria-label={t.effort}>

@@ -54,13 +54,17 @@ export type QuietHours = { on: boolean; from: string; to: string };
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
-export type Brain = "anthropic" | "openai" | "google" | "groq" | "ollama";
+export type Brain = "anthropic" | "bedrock" | "azure" | "openai" | "google" | "groq" | "ollama";
 
 export type AssistantSettings = {
   name: string;
   /** null: the one with a key, Claude first. */
   provider: Brain | null;
   model: string;
+  /** Claude on Amazon Bedrock: `claude-opus-5-5` (or `anthropic.claude-opus-5-5`). */
+  bedrock_model: string;
+  /** Claude on Microsoft Foundry: the deployment's name. */
+  azure_model: string;
   groq_model: string;
   openai_model: string;
   google_model: string;
@@ -75,6 +79,8 @@ export type AssistantSettings = {
 };
 
 export type KeySource = "env" | "saved";
+/** Where a service is (Bedrock's region, Foundry's resource): `source` null with a value is the default. */
+export type Place = { value: string | null; source: KeySource | null; env: string };
 /** A model a service offers now (`provider_models`): `id` is `provider:model`; `known` when Yoru describes it. */
 export type ListedModel = { id: string; model: string; name: string; note: string; chat: boolean; stt: boolean; known: boolean };
 
@@ -90,6 +96,11 @@ export type AssistantInfo = {
   openai_models: { id: string; note: string }[];
   google_key: KeySource | null;
   google_models: { id: string; note: string }[];
+  /** Claude on Amazon Bedrock and Microsoft Foundry: their keys, and where they are (region, resource). */
+  bedrock_key: KeySource | null;
+  azure_key: KeySource | null;
+  bedrock_place: Place;
+  azure_place: Place;
   /** Groq's free limit, while it is waited out. */
   limited: string | null;
   dir: string | null;
