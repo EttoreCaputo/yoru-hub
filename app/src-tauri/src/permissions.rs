@@ -24,9 +24,15 @@ const KINDS: [&str; 8] = ["microphone", "calendar", "system_audio", "screen", "a
 /// Where each permission stands, by name.
 pub type Permissions = std::collections::BTreeMap<&'static str, String>;
 
-/// Where each permission stands.
+/// Where each permission stands. Off the main thread: a sync command runs
+/// on it, and reading Automation waits on the browsers, so one that hangs
+/// froze the whole app, its windows blank.
 #[tauri::command]
-pub fn permissions() -> Permissions {
+pub async fn permissions() -> Permissions {
+    tauri::async_runtime::spawn_blocking(read_all).await.unwrap_or_default()
+}
+
+fn read_all() -> Permissions {
     KINDS.iter().map(|k| (*k, status(k))).collect()
 }
 
@@ -66,7 +72,7 @@ pub async fn request_permission(kind: String) -> Result<String, String> {
 /// In `yoru.log` at launch: where each permission stands, so a Mac where a
 /// prompt never comes up can be told apart from one where it was refused.
 pub fn log_state() {
-    let p = permissions();
+    let p = read_all();
     let all: Vec<String> = p.iter().map(|(k, v)| format!("{k} {v}")).collect();
     log(&format!("macOS {}: {}", os_version(), all.join(", ")));
 }
@@ -376,7 +382,28 @@ mod mac {
         }
     }
 
+    /// The last answer, while a read that hangs hasn't come back.
+    static AUTOMATION: std::sync::Mutex<&'static str> = std::sync::Mutex::new("unknown");
+    static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// macOS asks each running app, and one that doesn't answer (a browser
+    /// that hangs) makes the call wait for good: the read runs on a thread of
+    /// its own, one at a time, and after two seconds the last answer stands.
     pub fn automation() -> &'static str {
+        use std::sync::atomic::Ordering;
+        let (tx, rx) = mpsc::channel();
+        if !READING.swap(true, Ordering::AcqRel) {
+            std::thread::spawn(move || {
+                let answer = read_automation();
+                *AUTOMATION.lock().unwrap() = answer;
+                READING.store(false, Ordering::Release);
+                let _ = tx.send(answer);
+            });
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| *AUTOMATION.lock().unwrap())
+    }
+
+    fn read_automation() -> &'static str {
         let answers: Vec<i32> = TARGETS.iter().filter_map(|t| automate(t, false)).collect();
         if answers.contains(&NOT_PERMITTED) {
             "denied"
